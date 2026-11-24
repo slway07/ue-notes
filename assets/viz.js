@@ -47,8 +47,13 @@ window.Viz = (function(){
       if (!(w > 0)) return false;
       var h = heightOf(w);
       if (!(h > 0)) return false;
-      if (cv.width !== w || cv.height !== h){ cv.width = w; cv.height = h; }
-      v.w = w; v.h = h;
+      // 그리기는 CSS 픽셀 좌표로 한다. 고해상도 화면에서는 백킹 스토어만 키운다.
+      // (키우지 않으면 폰에서 캔버스 글자가 뭉개진다)
+      var dpr = Math.min(3, window.devicePixelRatio || 1);
+      var pw = Math.round(w * dpr), ph = Math.round(h * dpr);
+      if (cv.width !== pw || cv.height !== ph){ cv.width = pw; cv.height = ph; }
+      v.w = w; v.h = h; v.dpr = dpr;
+      v.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       return true;
     }
 

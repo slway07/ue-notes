@@ -1,0 +1,909 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>최적화 ③ 품질 단계 — Scalability, Device Profile, ini 적용 순서</title>
+<meta name="note-title" content="최적화 ③ 품질 단계 — Scalability, Device Profile, ini 적용 순서">
+<meta name="note-summary" content="같은 값을 넣었는데 폰에서만 다르게 나오는 이유. Scalability 그룹이 CVar 로 바뀌는 길, ini 파일이 쌓이는 순서, Device Profile 상속, CVar 우선순위와 조용히 무시되는 설정.">
+<meta name="note-tags" content="Optimization, Scalability, DeviceProfile, Config, CVar">
+<meta name="note-order" content="3">
+<meta name="note-category" content="성능과 최적화">
+<link rel="stylesheet" href="../assets/style.css?v=440c6c87">
+<script src="../assets/viz.js?v=1f25acfe"></script>
+<style>
+.tablewrap{overflow-x:auto;margin:0 0 16px}
+.tablewrap table{margin:0}
+.tablewrap table.wide{min-width:560px}
+.tablewrap th{white-space:nowrap}
+.tablewrap code{font-size:.75rem}
+pre code{font-size:.76rem}
+code{overflow-wrap:anywhere}
+.lay td:first-child{white-space:nowrap;font-family:ui-monospace,Consolas,monospace;font-size:.78rem}
+.lay td:last-child{white-space:nowrap}
+.lay tr.trap td{color:var(--warn);font-weight:600}
+.pick td:first-child{white-space:nowrap}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<p><a class="back" href="../index.html">&larr; 목차</a></p>
+
+<header class="site-head">
+<h1>최적화 ③ 품질 단계 — Scalability, Device Profile, ini 적용 순서</h1>
+<p>같은 값을 넣었는데 폰에서만 다르게 나오는 이유. Scalability 그룹이 CVar 로 바뀌는 길, ini 파일이 쌓이는 순서, Device Profile 상속, CVar 우선순위와 조용히 무시되는 설정.</p>
+</header>
+
+<p class="note">시리즈: ① <a href="opt-lod.html">LOD</a> · ② <a href="opt-culling.html">컬링</a> · ③ <b>품질 단계와 ini 순서</b></p>
+
+<article>
+
+<h2>1. 같은 값을 넣었는데 폰에서만 다르게 나온다</h2>
+
+<p>두 장면으로 시작한다. 둘 다 <b>값을 넣었는데 먹히지 않는</b> 이야기이고, 원인이 서로 다르다.</p>
+
+<blockquote>
+<p><b>장면 1 — 프로젝트 기본값이 폰에서만 다르다.</b> 프로젝트의 <code>Config/DefaultScalability.ini</code> 에 이렇게 넣었다.</p>
+<pre><code>[ViewDistanceQuality@0]
+r.ViewDistanceScale=1</code></pre>
+<p>PC 에서는 <code>r.ViewDistanceScale</code> 이 <b>1</b> 이다. 그런데 Android 저사양 폰에서는 <b>0.7</b> 이 나온다. 프로젝트도 같고 ini 도 같은데.</p>
+</blockquote>
+
+<blockquote>
+<p><b>장면 2 — 옵션 메뉴가 안 먹힌다.</b> 기기 프로필에 <code>+CVars=r.ViewDistanceScale=0.5</code> 를 넣었다. 옵션 메뉴에서 시야 거리 품질을 바꿔도 값이 그대로다.</p>
+</blockquote>
+
+<p>장면 1 은 <b>ini 를 읽는 순서</b> 문제다(3절). 장면 2 는 <b>실행 중에 누가 값을 쓸 수 있나</b>의 문제다(5절). 둘을 섞으면 "ini 에 썼는데 왜 안 되지" 에서 끝나지 못한다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>절</th><th>무엇을 보나</th><th>무엇으로 설명하나</th></tr></thead>
+<tbody>
+<tr><td>2</td><td>Scalability 그룹 — <code>sg.*</code> 하나가 CVar 묶음으로 바뀌는 길</td><td>그룹 CVar · 단계별 기본값</td></tr>
+<tr><td>3</td><td>ini 파일이 쌓이는 순서 — 엔진 플랫폼 파일이 프로젝트 Default 뒤에 온다</td><td>층 순서</td></tr>
+<tr><td>4</td><td>Device Profile — 기기별 묶음과 상속</td><td>기기 프로필 ini</td></tr>
+<tr><td>5</td><td>CVar 우선순위 — 누가 나중에 써도 이기지 못한다</td><td>우선순위 사다리</td></tr>
+<tr><td>6</td><td>확인하는 법 — 콘솔의 <code>LastSetBy</code></td><td>콘솔 명령 · 로그</td></tr>
+<tr><td>7</td><td>정리 — 어디에 무엇을 넣나</td><td>목적별 표</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>2. Scalability 그룹 — <code>sg.*</code> 하나가 CVar 묶음으로 바뀐다</h2>
+
+<p><b>언제 쓰는가.</b> 품질 옵션 메뉴를 만들 때, 기기 등급마다 시작 품질을 나눌 때, 플랫폼별 기본 품질을 정할 때.</p>
+
+<p>옵션 메뉴의 "시야 거리" 는 CVar 하나가 아니다. <b>그룹</b>이다. 엔진에는 12개의 그룹이 있고, 그룹마다 <code>sg.</code> 접두사가 붙은 CVar 하나가 있다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>그룹 CVar</th><th>묶는 것</th></tr></thead>
+<tbody>
+<tr><td><code>sg.ResolutionQuality</code></td><td>해상도 스케일</td></tr>
+<tr><td><code>sg.ViewDistanceQuality</code></td><td>시야 거리</td></tr>
+<tr><td><code>sg.AntiAliasingQuality</code></td><td>안티에일리어싱</td></tr>
+<tr><td><code>sg.ShadowQuality</code></td><td>그림자</td></tr>
+<tr><td><code>sg.GlobalIlluminationQuality</code></td><td>전역 조명</td></tr>
+<tr><td><code>sg.ReflectionQuality</code></td><td>반사</td></tr>
+<tr><td><code>sg.PostProcessQuality</code></td><td>포스트프로세스</td></tr>
+<tr><td><code>sg.TextureQuality</code></td><td>텍스처</td></tr>
+<tr><td><code>sg.EffectsQuality</code></td><td>이펙트</td></tr>
+<tr><td><code>sg.FoliageQuality</code></td><td>폴리지</td></tr>
+<tr><td><code>sg.ShadingQuality</code></td><td>셰이딩</td></tr>
+<tr><td><code>sg.LandscapeQuality</code></td><td>랜드스케이프</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><code>sg.ViewDistanceQuality</code> 는 <b>0(낮음) ~ 4(시네마틱)</b>, 기본 <b>3</b> 이다. 값을 바꾸면 엔진은 Scalability ini 의 <code>[ViewDistanceQuality@N]</code> 섹션을 읽고, 그 안에 적힌 CVar 들을 한꺼번에 <b>Scalability 우선순위</b>로 설정한다. 4 는 섹션 이름이 <code>@Cine</code> 이다.</p>
+
+<p>엔진 기본 <code>[ViewDistanceQuality@N]</code> 은 이렇다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>단계</th><th><code>r.SkeletalMeshLODBias</code></th><th><code>r.ViewDistanceScale</code></th></tr></thead>
+<tbody>
+<tr><td>@0</td><td>2</td><td>0.4</td></tr>
+<tr><td>@1</td><td>1</td><td>0.6</td></tr>
+<tr><td>@2</td><td>0</td><td>0.8</td></tr>
+<tr><td>@3</td><td>0</td><td>1.0</td></tr>
+<tr><td>@Cine</td><td>0</td><td>10.0</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>그림자도 같은 구조다. 엔진 기본 <code>[ShadowQuality@N]</code> 의 <code>r.Shadow.RadiusThreshold</code> 는 이렇게 내려간다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>단계</th><th><code>r.Shadow.RadiusThreshold</code></th></tr></thead>
+<tbody>
+<tr><td>@0</td><td>0.06</td></tr>
+<tr><td>@1</td><td>0.05</td></tr>
+<tr><td>@2</td><td>0.04</td></tr>
+<tr><td>@3</td><td>0.01</td></tr>
+</tbody>
+</table>
+</div>
+
+<p class="note">이 표는 엔진 기본(<code>BaseScalability.ini</code>)이다. 엔진의 Android · iOS 플랫폼 파일은 <code>[ShadowQuality@0]</code> ~ <code>@3</code> 의 <code>r.Shadow.RadiusThreshold</code> 를 <b>모두 0.06</b> 으로 덮는다. 어떻게 덮이는지는 3절에서 본다.</p>
+
+<p><b>어떻게 쓰는가.</b> 콘솔에서 <code>sg.ViewDistanceQuality 0</code> 을 치면 된다. ini 에서는 그룹 CVar 가 아니라 <b>섹션</b>을 쓴다.</p>
+
+<pre><code>; {PROJECT}/Config/DefaultScalability.ini
+[ViewDistanceQuality@0]
+r.ViewDistanceScale=1</code></pre>
+
+<p><b>깨지는 장면.</b> PC 에서 품질 0 을 주면 <code>r.ViewDistanceScale</code> 이 1 이 아니라 <b>0.4</b> 가 되고, <code>r.SkeletalMeshLODBias</code> 도 <b>2</b> 가 된다. 시야 거리가 40% 로 줄고 스켈레탈 메시는 더 낮은 LOD 로 떨어진다. "옵션에서 낮음으로 바꿨더니 갑자기 배경이 사라진다" 는 대개 이 두 값에서 온다. (Android · iOS 에서는 품질 0 의 <code>r.ViewDistanceScale</code> 이 0.4 가 아니라 <b>0.70</b> 이다 &mdash; 이유는 3절.)</p>
+
+<p><b>상황 시나리오.</b> PC 에서 필드를 달리는데 30 m 앞 바위가 툭 사라진다. 옵션은 "낮음" 이다. <code>r.ViewDistanceScale</code> 이 0.4 라서 원래 보이던 거리의 40% 지점에서 끊긴 것이다. 값을 하나하나 찾을 필요 없이 <code>sg.ViewDistanceQuality</code> 를 2 로 올려 보면 증상이 바뀌는지 먼저 확인할 수 있다.</p>
+
+<h2>3. ini 파일이 쌓이는 순서</h2>
+
+<p><b>언제 쓰는가.</b> 같은 키를 플랫폼마다 다르게 두고 싶을 때. "모든 플랫폼은 이 값, Android 만 저 값" 같은 설정은 <b>파일을 어디에 두느냐</b>로 정해진다.</p>
+
+<p><b>어떻게 쓰는가.</b> 엔진은 같은 <code>{TYPE}</code> 의 ini 를 아래 순서로 읽는다. <b>위가 먼저, 아래가 나중</b>이고, 나중에 읽은 값이 앞의 값을 덮는다. <code>{TYPE}</code> 은 <code>Engine</code>, <code>Game</code>, <code>Scalability</code>, <code>DeviceProfiles</code> 등이다.</p>
+
+<div class="tablewrap">
+<table class="wide lay">
+<thead><tr><th>#</th><th>파일</th><th>누가 두나</th></tr></thead>
+<tbody>
+<tr><td>1</td><td>{ENGINE}/Config/Base.ini</td><td>엔진</td></tr>
+<tr><td>2</td><td>{ENGINE}/Config/Base{TYPE}.ini</td><td>엔진</td></tr>
+<tr><td>3</td><td>{ENGINE}/Config/{PLATFORM}/Base{PLATFORM}{TYPE}.ini</td><td>엔진 · 플랫폼</td></tr>
+<tr><td>4</td><td>{PROJECT}/Config/Default{TYPE}.ini</td><td>프로젝트</td></tr>
+<tr><td>5</td><td>{PROJECT}/Config/Generated{TYPE}.ini</td><td>프로젝트(생성)</td></tr>
+<tr><td>6</td><td>{PROJECT}/Config/Custom/{CUSTOMCONFIG}/Default{TYPE}.ini</td><td>프로젝트(커스텀 설정을 쓸 때만)</td></tr>
+<tr class="trap"><td>7</td><td>{ENGINE}/Config/{PLATFORM}/{PLATFORM}{TYPE}.ini</td><td>엔진 · 플랫폼 &mdash; <b>함정</b></td></tr>
+<tr><td>8</td><td>{PROJECT}/Config/{PLATFORM}/{PLATFORM}{TYPE}.ini</td><td>프로젝트 · 플랫폼</td></tr>
+<tr><td>9</td><td>{PROJECT}/Config/{PLATFORM}/Generated{PLATFORM}{TYPE}.ini</td><td>프로젝트 · 플랫폼(생성)</td></tr>
+<tr><td>10</td><td>{PROJECT}/Config/{PLATFORM}/Custom/{CUSTOMCONFIG}/{PLATFORM}{TYPE}.ini</td><td>프로젝트(커스텀)</td></tr>
+<tr><td>11~14</td><td>사용자 설정 폴더의 System{TYPE}.ini · User{TYPE}.ini, {PROJECT}/Config/User{TYPE}.ini</td><td>사용자</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>덮이는 것은 <b>같은 섹션의 같은 키</b>뿐이다. 뒤 파일에 그 키가 없으면 앞의 값이 그대로 남는다. 그래서 "파일 전체를 갈아치운다" 가 아니라 <b>키 단위로 겹쳐 쌓인다</b>고 이해해야 한다.</p>
+
+<blockquote><b>함정.</b> 7번(엔진의 플랫폼 파일)이 4번(프로젝트 Default)보다 <b>뒤</b>다. 그래서 엔진 Android 파일에 들어 있는 키는 프로젝트 <code>DefaultScalability.ini</code> 에 써도 Android 에서는 엔진 값으로 덮인다. 장면 1 이 정확히 이것이다.</blockquote>
+
+<p>엔진의 Android · iOS 플랫폼 파일(<code>Engine/Config/Android/AndroidScalability.ini</code>, <code>Engine/Config/IOS/IOSScalability.ini</code>)에는 이런 값이 들어 있다.</p>
+
+<div class="tablewrap">
+<table class="wide">
+<thead><tr><th>섹션</th><th>키</th><th>값</th></tr></thead>
+<tbody>
+<tr><td><code>[ViewDistanceQuality@0]</code></td><td><code>r.ViewDistanceScale</code></td><td>0.70</td></tr>
+<tr><td><code>[ViewDistanceQuality@1]</code> ~ <code>@3</code></td><td><code>r.ViewDistanceScale</code></td><td>1.0</td></tr>
+<tr><td><code>[ViewDistanceQuality@0]</code> ~ <code>@3</code></td><td><code>r.NeverOcclusionTestDistance</code></td><td>200</td></tr>
+<tr><td><code>[FoliageQuality@0]</code></td><td><code>foliage.DensityScale</code> · <code>grass.DensityScale</code></td><td>0.5 · 0.5</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>Windows 의 엔진 플랫폼 파일에는 <code>[ViewDistanceQuality@0]</code> 의 <code>r.ViewDistanceScale</code> 이 없다. 그래서 PC 에서는 4번 프로젝트 Default 의 값이 살아남고, Android 에서는 7번이 덮는다. <b>같은 프로젝트인데 플랫폼마다 답이 다른 이유</b>다.</p>
+
+<p><b>고치는 법.</b> 7번보다 뒤인 8번, 프로젝트의 플랫폼 파일에 다시 쓴다.</p>
+
+<pre><code>; {PROJECT}/Config/Android/AndroidScalability.ini
+[ViewDistanceQuality@0]
+r.ViewDistanceScale=1</code></pre>
+
+<p><b>깨지는 장면.</b> Android 저사양 기기에서만 나무가 30 m 앞에서 사라진다. 프로젝트 Default 에는 1 을 넣어 두었는데, 기기에서는 <code>r.ViewDistanceScale</code> 이 0.70 이다. 콘솔에 이름을 치면 <code>LastSetBy: Scalability</code> 가 나오고, 어느 파일이 마지막이었는지는 3절의 순서가 말해 준다.</p>
+
+<p class="note">아래 그림은 Generated · Custom 층을 생략하고 7개 층만 보여 준다. 순서에서 중요한 것은 <b>④ 프로젝트 Default 뒤에 ⑤ 엔진 플랫폼 파일이 온다</b>는 점이다. 표의 4번과 7번에 해당한다.</p>
+
+<h3>프로젝트 Default 에 넣은 1 이 어디서 지워지나</h3>
+
+<p>한 키만 따라간다. <code>[ViewDistanceQuality@0]</code> 의 <code>r.ViewDistanceScale</code> 이다. 일곱 층이 위에서부터 차례로 읽히고, 그 층에 키가 있으면 오른쪽(폰에서는 위) <b>최종 값</b> 칸의 숫자가 바뀐다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>그림의 요소</th><th>무엇인가</th></tr></thead>
+<tbody>
+<tr><td><b>왼쪽 카드 일곱</b></td><td>읽는 순서. 위가 먼저다. ① <code>Base.ini</code> ② <code>BaseScalability.ini</code> ③ 엔진 플랫폼 Base ④ 프로젝트 <code>DefaultScalability.ini</code> ⑤ 엔진 플랫폼 파일 ⑥ 프로젝트 플랫폼 파일 ⑦ 사용자 설정 ini</td></tr>
+<tr><td><b>강조된 카드</b></td><td>지금 읽는 중인 층</td></tr>
+<tr><td><b>카드 오른쪽 숫자</b></td><td>그 층이 이 키에 적어 둔 값. 비어 있으면 그 층에는 키가 없다. ⑤ 는 Windows 에서 <b>키 없음</b> 이다</td></tr>
+<tr><td><b>최종 값 칸</b></td><td>지금까지 읽은 층 중 <b>마지막으로 키를 가진 층</b>의 값. 값이 바뀌는 순간 테두리가 깜빡인다</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>무엇을 보면 되나.</b> ④ 에서 값이 1 로 바뀌어도, ⑤ 를 읽는 순간 0.70 으로 다시 바뀌는지를 보라. 그다음 ⑥ 을 켜면 1 로 돌아온다. 값이 <b>나중에 읽은 층</b>에 의해 결정된다는 것이 이 그림의 전부다.</p>
+
+<div class="panel">
+  <div class="ctl">
+    <button type="button" id="isPlay" aria-pressed="true">일시정지</button>
+    <button type="button" id="isReset">처음으로</button>
+  </div>
+  <div class="ctl">
+    <span class="small">플랫폼</span>
+    <button type="button" id="isWin" aria-pressed="true">Windows</button>
+    <button type="button" id="isAnd" aria-pressed="false">Android</button>
+    <button type="button" id="isIos" aria-pressed="false">iOS</button>
+  </div>
+  <div class="ctl chk" style="flex-direction:column;align-items:stretch">
+    <label><input type="checkbox" id="isDef" checked> 프로젝트 <code>DefaultScalability.ini</code> 에 <code>r.ViewDistanceScale=1</code></label>
+    <label><input type="checkbox" id="isPlat"> 프로젝트 <code>Config/&lt;플랫폼&gt;/&lt;플랫폼&gt;Scalability.ini</code> 에 <code>r.ViewDistanceScale=1</code></label>
+  </div>
+  <div class="stage" data-sim><canvas id="cvIni" aria-label="ini 층 일곱 개가 위에서부터 차례로 읽히고, r.ViewDistanceScale 의 최종 값이 바뀌는 과정을 보여 준다."></canvas></div>
+  <div class="readout" id="isOut"></div>
+  <p class="verdict" id="isVerdict"></p>
+</div>
+
+<p class="try"><b>해 볼 것.</b> 먼저 Windows 로 두고 ④ 가 켜진 상태를 보라. 최종 값이 <b>1</b> 이다. 이제 플랫폼을 <b>Android</b> 로 바꿔 보라. 같은 프로젝트 설정인데 ⑤ 가 0.70 을 쓰면서 최종 값이 <b>0.70</b> 으로 바뀐다. 그다음 ⑥ 을 켜면 <b>1</b> 로 돌아온다. ⑥ 은 ⑤ 보다 뒤에 읽히기 때문이다.</p>
+
+<h2>4. Device Profile — 기기별 묶음과 상속</h2>
+
+<p><b>언제 쓰는가.</b> 같은 빌드를 저사양 폰과 고사양 폰에 같이 올릴 때. 기기마다 시작 품질을 다르게 주고 싶을 때.</p>
+
+<p><b>어떻게 쓰는가.</b> 프로젝트의 <code>Config/DefaultDeviceProfiles.ini</code> 에 <code>[이름 DeviceProfile]</code> 섹션을 만든다. 키는 셋이다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>키</th><th>뜻</th></tr></thead>
+<tbody>
+<tr><td><code>DeviceType</code></td><td>이 프로필이 붙는 기기 종류</td></tr>
+<tr><td><code>BaseProfileName</code></td><td>부모 프로필 이름</td></tr>
+<tr><td><code>+CVars=이름=값</code></td><td>이 프로필이 설정하는 CVar. 여러 줄로 추가한다</td></tr>
+</tbody>
+</table>
+</div>
+
+<pre><code>; {PROJECT}/Config/DefaultDeviceProfiles.ini
+[Android_Low DeviceProfile]
+DeviceType=Android
+BaseProfileName=Android
++CVars=sg.ViewDistanceQuality=0
++CVars=sg.ShadowQuality=0</code></pre>
+
+<p>Android 의 기본 프로필은 <code>Android_Low</code>, <code>Android_Mid</code>, <code>Android_High</code> 다. 기기와 프로필을 잇는 매칭 규칙은 <code>BaseDeviceProfiles.ini</code> 에 있고, 엔진은 위에서부터 보다가 <b>처음 맞는 규칙에서 멈춘다</b>. 그래서 특정 기기 규칙을 일반 규칙보다 <b>위에</b> 둬야 한다.</p>
+
+<p><b>상속.</b> 자기 프로필의 CVars 를 먼저 모으고, <code>BaseProfileName</code> 을 따라 부모로 올라가며 <b>아직 없는 CVar 만</b> 추가한다. 같은 CVar 가 자식과 부모에 다 있으면 <b>자식이 이긴다</b>.</p>
+
+<p><b>깨지는 장면.</b> <code>Android_Low</code> 에 <code>sg.ViewDistanceQuality=0</code> 과 <code>sg.ShadowQuality=0</code> 을 넣었다. 저사양 폰은 시작부터 <code>r.ViewDistanceScale</code> 0.70(엔진 Android 파일 값, 3절), <code>r.SkeletalMeshLODBias</code> 2, <code>r.Shadow.RadiusThreshold</code> 0.06 으로 뜬다. 옵션 메뉴를 열기 전부터 화면이 거칠다면 이 프로필이 이미 품질 0 을 적용한 것이다.</p>
+
+<p><b>상황 시나리오.</b> 저사양 폰에서만 잎이 듬성듬성하다. 프로젝트 전체 폴리지 밀도를 낮추면 고사양 폰까지 같이 낮아진다. <code>Android_Low</code> 에 <code>sg.FoliageQuality=0</code> 을 넣으면 그 등급만 엔진 Android 파일의 <code>[FoliageQuality@0]</code>(<code>foliage.DensityScale=0.5</code>, <code>grass.DensityScale=0.5</code>)을 쓴다.</p>
+
+<p class="note"><b>주의.</b> 기기 프로필에 <code>r.*</code> 를 직접 넣는 것과 <code>sg.*</code> 를 넣는 것은 <b>우선순위가 다르다</b>. 이 차이가 장면 2 이고, 5절에서 본다.</p>
+
+<h2>5. CVar 우선순위 — 누가 나중에 써도 이기지 못한다</h2>
+
+<p><b>언제 쓰는가.</b> 콘솔에 값을 쳤는데 안 바뀔 때, 기기 프로필에 넣은 값이 옵션 메뉴를 막을 때, 프로젝트 설정이 코드에 덮일 때.</p>
+
+<p>ini 층이 <b>어떤 값이 각 칸에 들어가는지</b>를 정한다면, 실행 중에는 <b>누가 그 값을 덮을 수 있는지</b>를 정하는 축이 따로 있다. CVar 는 값을 쓸 때마다 "누가 썼는지" 를 함께 기록하고, <b>지금 값보다 낮은 우선순위로 쓰려 하면 무시한다</b>.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>낮음 → 높음</th><th>이름</th><th>이름이 말하는 대로</th></tr></thead>
+<tbody>
+<tr><td>1</td><td><code>Constructor</code></td><td>코드의 생성자에서 지정</td></tr>
+<tr><td>2</td><td><code>Scalability</code></td><td>Scalability 그룹 · ini</td></tr>
+<tr><td>3</td><td><code>GameSetting</code></td><td>게임 설정</td></tr>
+<tr><td>4</td><td><code>ProjectSetting</code></td><td>프로젝트 설정</td></tr>
+<tr><td>5</td><td><code>SystemSettingsIni</code></td><td>시스템 설정 ini</td></tr>
+<tr><td>6</td><td><code>DeviceProfile</code></td><td>기기 프로필 CVars</td></tr>
+<tr><td>7</td><td><code>GameOverride</code></td><td>게임 오버라이드</td></tr>
+<tr><td>8</td><td><code>ConsoleVariablesIni</code></td><td>ConsoleVariables.ini</td></tr>
+<tr><td>9</td><td><code>Hotfix</code></td><td>핫픽스</td></tr>
+<tr><td>10</td><td><code>Preview</code></td><td>에디터 프리뷰</td></tr>
+<tr><td>11</td><td><code>Commandline</code></td><td>실행 명령줄</td></tr>
+<tr><td>12</td><td><code>Code</code></td><td>런타임 코드</td></tr>
+<tr><td>13</td><td><code>Console</code></td><td>콘솔 명령</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>규칙은 하나다. <b>지금 값을 쓴 쪽보다 낮은 우선순위로 설정하려 하면 무시된다.</b> 같은 우선순위는 통과한다. 무시될 때는 출력 로그에 이 문구가 남는다.</p>
+
+<pre><code>Setting the console variable 'r.ViewDistanceScale' with 'SetByScalability'
+was ignored as it is lower priority than the previous 'SetByDeviceProfile'.
+Value remains '0.5'</code></pre>
+
+<p><b>기기 프로필의 예외.</b> 기기 프로필 CVars 의 이름이 <code>sg.</code> 로 시작하면 <b><code>Scalability</code> 우선순위</b>로 설정된다(<code>DeviceProfileManager.cpp</code> 에서 <code>sg.</code> 인지에 따라 <code>ECVF_SetByScalability</code> 와 <code>ECVF_SetByDeviceProfile</code> 을 고른다). 그래서 기기 프로필에 <code>sg.ViewDistanceQuality</code> 를 넣으면 옵션 메뉴에서 바꿀 수 있고, <code>r.ViewDistanceScale</code> 을 직접 넣으면 옵션 메뉴가 못 바꾼다.</p>
+
+<p><b>장면 2 의 답.</b> 기기 프로필의 <code>r.ViewDistanceScale=0.5</code> 는 <code>DeviceProfile</code> 우선순위(6)다. 옵션 메뉴는 <code>Scalability</code>(2)로 값을 쓰려 하므로 무시된다. 기기 프로필에 <code>+CVars=sg.ViewDistanceQuality=0</code> 을 넣었다면 <code>Scalability</code> 우선순위라 옵션 메뉴가 이길 수 있다.</p>
+
+<p class="note">아래 시뮬레이션의 <b>0.5 · 1.0 · 2</b> 는 설명을 위한 예시값이다. 엔진 기본값 표의 0.4 는 실제 값이다.</p>
+
+<h3>우선순위 사다리에서 공이 튕기는 자리</h3>
+
+<p>네 번의 설정 시도가 차례로 일어난다. 공 하나가 해당 칸에서 출발해 오른쪽(폰에서는 위) 값 상자로 날아가고, <b>현재 값보다 낮은 우선순위</b>에서 온 공은 상자에 닿기 전에 막혀 되돌아온다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>그림의 요소</th><th>무엇인가</th></tr></thead>
+<tbody>
+<tr><td><b>세로 사다리 13칸</b></td><td>CVar 우선순위. <b>위가 높고 아래가 낮다</b>. 맨 위 <code>Console</code>, 맨 아래 <code>Constructor</code></td></tr>
+<tr><td><b>강조된 칸</b></td><td>지금 값을 쓰려는 쪽</td></tr>
+<tr><td><b>공</b></td><td>설정 시도. 안에 적힌 숫자가 쓰려는 값이다. 적용되면 강조색, 막히면 경고색</td></tr>
+<tr><td><b>값 상자</b></td><td>현재 <code>r.ViewDistanceScale</code> 값과 <code>LastSetBy</code>. 사다리의 강조색 점은 지금 값의 주인이다</td></tr>
+<tr><td><b>짧은 가로선</b></td><td>공이 값 상자에 닿기 전에 막히는 자리. 경고색으로 표시된다</td></tr>
+<tr><td><b>아래 로그</b></td><td>무시된 설정의 엔진 로그 문구. 그대로 옮겼다</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>무엇을 보면 되나.</b> 3단계(옵션 메뉴)에서 공이 어디서 막히는지 보라. 기기 프로필이 <code>r.*</code> 를 직접 잡고 있으면 <code>Scalability</code> 공은 튕긴다. 기기 프로필이 <code>sg.*</code> 를 잡고 있으면 같은 <code>Scalability</code> 칸에서 출발해 통과한다. 마지막 4단계의 <code>Console</code> 은 사다리 맨 위라서 언제나 통과한다.</p>
+
+<div class="panel">
+  <div class="ctl">
+    <button type="button" id="prPlay" aria-pressed="true">일시정지</button>
+    <button type="button" id="prReset">처음으로</button>
+  </div>
+  <div class="ctl chk" style="flex-direction:column;align-items:stretch">
+    <label><input type="checkbox" id="prDirect" checked> 기기 프로필에 <code>+CVars=r.ViewDistanceScale=0.5</code> 직접 넣기</label>
+    <label><input type="checkbox" id="prSg"> 대신 기기 프로필에 <code>+CVars=sg.ViewDistanceQuality=0</code></label>
+  </div>
+  <div class="stage" data-sim><canvas id="cvPrio" aria-label="CVar 우선순위 사다리. Scalability, DeviceProfile, Console 이 차례로 값을 쓰려 하고, 낮은 우선순위는 값 상자에 닿기 전에 막힌다."></canvas></div>
+  <div class="readout" id="prOut"></div>
+  <p class="verdict" id="prVerdict"></p>
+</div>
+
+<p class="try"><b>해 볼 것.</b> 기본 상태(둘째 체크 꺼짐)로 두고 3단계가 <b>튕기는 것</b>을 보라. 옵션 메뉴가 Scalability 로 1.0 을 쓰려 하지만 DeviceProfile 이 이미 0.5 를 잡고 있다. 이제 <code>r.*</code> 직접 넣기를 끄고 <code>sg.*</code> 방식을 켜 보라. 2단계가 Scalability 칸에서 출발하고, 3단계가 <b>통과</b>한다.</p>
+
+<h2>6. 확인하는 법</h2>
+
+<p><b>언제 쓰는가.</b> "분명히 1 을 넣었는데 0.7 이 나온다" 를 만났을 때, 어느 파일을 더 볼지 정하기 전에.</p>
+
+<p><b>어떻게 쓰는가.</b> 콘솔에 CVar 이름만 치면 값과 마지막으로 쓴 쪽이 나온다.</p>
+
+<pre><code>r.ViewDistanceScale = "0.7"      LastSetBy: Scalability</code></pre>
+
+<p><code>LastSetBy</code> 가 5절의 우선순위 이름이다. 이 한 줄로 두 축을 가를 수 있다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>콘솔에 나온 것</th><th>뜻</th></tr></thead>
+<tbody>
+<tr><td><code>LastSetBy: Scalability</code></td><td>Scalability 그룹 또는 Scalability ini 가 마지막이었다. 3절의 층 순서를 보고, 기기 프로필의 <code>sg.*</code> 도 함께 의심한다</td></tr>
+<tr><td><code>LastSetBy: DeviceProfile</code></td><td>기기 프로필이 <code>r.*</code> 를 직접 넣었다. 옵션 메뉴(<code>Scalability</code>)가 못 이긴다 &mdash; 장면 2</td></tr>
+<tr><td><code>LastSetBy: Console</code></td><td>콘솔에서 직접 친 값이 남아 있다</td></tr>
+<tr><td><code>LastSetBy: Constructor</code></td><td>아무도 덮지 않아 코드의 기본값 그대로다</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>무시된 설정</b>은 5절의 로그 문구로 출력 로그에 남는다. 콘솔에 값을 쳤는데 <code>LastSetBy</code> 가 안 바뀌면 그 줄을 찾으면 된다.</p>
+
+<p><b>ini 값</b>은 <code>GetIni</code> 콘솔 명령으로 확인할 수 있다. 어느 파일이 최종인지 눈으로 따라가기 어려울 때 쓴다.</p>
+
+<h2>7. 정리 — 어디에 무엇을 넣나</h2>
+
+<div class="tablewrap">
+<table class="wide">
+<thead><tr><th>하고 싶은 것</th><th>넣을 곳</th><th>이유</th></tr></thead>
+<tbody>
+<tr><td>모든 플랫폼의 기본 품질값</td><td><code>Config/Default{TYPE}.ini</code><br><span class="small">단, 엔진 플랫폼 파일이 덮는 키는 <code>Config/{PLATFORM}/{PLATFORM}{TYPE}.ini</code> 에도</span></td><td>7번 엔진 플랫폼 파일이 4번 프로젝트 Default 뒤에 읽힌다</td></tr>
+<tr><td>특정 플랫폼만 다른 값</td><td><code>Config/{PLATFORM}/{PLATFORM}Scalability.ini</code></td><td>8번이라 7번 엔진 플랫폼 파일을 이긴다</td></tr>
+<tr><td>기기 등급별 시작 품질</td><td>Device Profile 에 <code>sg.*</code></td><td>엔진이 <code>sg.</code> 를 Scalability 우선순위로 넣어 준다</td></tr>
+<tr><td>사용자가 옵션으로 바꿀 수 있어야 하는 값</td><td>Device Profile 에 <code>r.*</code> 를 직접 넣지 말고 <code>sg.*</code> 와 Scalability ini 로</td><td><code>DeviceProfile</code> 우선순위가 옵션 변경(<code>Scalability</code>)을 막는다</td></tr>
+<tr><td>옵션 메뉴로는 못 바꾸게 할 값</td><td>Device Profile 에 <code>r.*</code> 직접</td><td>같은 규칙의 반대쪽 &mdash; <code>DeviceProfile</code> 이 <code>Scalability</code> 를 이긴다. 단 더 높은 <code>Commandline</code> · <code>Code</code> · <code>Console</code> 은 여전히 바꿀 수 있다</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>8. 공식 문서</h2>
+
+<ul>
+<li><a href="https://dev.epicgames.com/documentation/en-us/unreal-engine/scalability-reference-for-unreal-engine">Scalability Reference for Unreal Engine</a> &mdash; 그룹 CVar 목록과 단계별 기본값 표.</li>
+<li><a href="https://dev.epicgames.com/documentation/unreal-engine/configuration-files-in-unreal-engine?lang=en-US">Configuration Files in Unreal Engine</a> &mdash; ini 파일의 층과 병합 규칙.</li>
+<li><a href="https://dev.epicgames.com/documentation/en-us/unreal-engine/setting-up-device-profiles-in-unreal-engine">Setting Up Device Profiles in Unreal Engine</a> &mdash; 기기 프로필 만들기와 상속.</li>
+<li><a href="https://dev.epicgames.com/documentation/en-us/unreal-engine/customizing-device-profiles-and-scalability-in-unreal-engine-projects-for-android">Customizing Device Profiles and Scalability in Unreal Engine Projects for Android</a> &mdash; Android 기기 프로필과 매칭 규칙.</li>
+<li><a href="https://dev.epicgames.com/documentation/en-us/unreal-engine/scalability-and-device-profiles-in-lyra-sample-game-for-unreal-engine">Scalability and Device Profiles in Lyra Sample Game for Unreal Engine</a> &mdash; 실제 프로젝트가 Scalability 와 Device Profile 을 나눠 쓰는 방식.</li>
+</ul>
+
+</article>
+
+<footer class="site-foot">
+<p>이 편은 품질 단계가 CVar 로 바뀌는 길, ini 가 쌓이는 순서, 기기 프로필 상속, CVar 우선순위를 다뤘다. 값이 안 먹히면 먼저 콘솔의 <code>LastSetBy</code> 를 본다.</p>
+</footer>
+
+</div>
+
+<script>
+/* ini 층 시뮬레이션 — ConfigHierarchy.h 의 층 순서에서 Generated·Custom 을 뺀 7개.
+   [ViewDistanceQuality@0] 의 r.ViewDistanceScale 하나만 따라간다.
+   플랫폼 파일(Engine/Config/<플랫폼>/...)이 프로젝트 Default 뒤에 읽히는 것이 핵심. */
+function initIniStack(){
+  if (!window.Viz) return;
+  var btnPlay = document.getElementById('isPlay');
+  var btnReset = document.getElementById('isReset');
+  var out = document.getElementById('isOut');
+  var verdict = document.getElementById('isVerdict');
+  if (!btnPlay || !btnReset || !out || !verdict) return;
+
+  var STEP = 0.6, NL = 7, HOLD = 2.0, CYCLE = NL * STEP + HOLD;
+  var PRE = ['①', '②', '③', '④', '⑤', '⑥', '⑦'];
+  var plat = 'Windows';
+  var lastHtml = '', lastVerdict = '';
+
+  function chk(id){ var el = document.getElementById(id); return !!(el && el.checked); }
+
+  function layers(){
+    var p = plat;
+    return [
+      { name: 'Engine/Config/Base.ini', val: null, note: '' },
+      { name: 'Engine/Config/BaseScalability.ini', val: '0.4', note: '' },
+      { name: 'Engine/Config/' + p + '/Base' + p + 'Scalability.ini', val: null, note: '' },
+      { name: '<프로젝트>/Config/DefaultScalability.ini', val: chk('isDef') ? '1' : null, note: '' },
+      { name: 'Engine/Config/' + p + '/' + p + 'Scalability.ini', val: (p === 'Windows' ? null : '0.70'), note: (p === 'Windows' ? '키 없음' : '') },
+      { name: '<프로젝트>/Config/' + p + '/' + p + 'Scalability.ini', val: chk('isPlat') ? '1' : null, note: '' },
+      { name: '사용자 설정 폴더의 ini', val: null, note: '' }
+    ];
+  }
+
+  function shortName(i){
+    var p = plat;
+    var names = [
+      'Base.ini',
+      'BaseScalability.ini',
+      '엔진 ' + p + ' Base',
+      '프로젝트 Default',
+      '엔진 ' + p + ' 파일',
+      '프로젝트 ' + p + ' 파일',
+      '사용자 설정 ini'
+    ];
+    return names[i] || '';
+  }
+
+  function splitName(name){
+    var cut = name.lastIndexOf('/');
+    if (cut < 0) return null;
+    return [name.slice(0, cut + 1), name.slice(cut + 1)];
+  }
+
+  // t → 지금 읽는 층. 일곱 층을 다 읽으면 done.
+  function phase(t){
+    var tt = t % CYCLE;
+    if (tt >= NL * STEP) return { cur: -1, done: true, since: NL * STEP };
+    var i = Math.floor(tt / STEP);
+    return { cur: i, done: false, since: i * STEP };
+  }
+
+  function outcome(t){
+    var ph = phase(t);
+    var L = layers();
+    var upto = ph.done ? NL : ph.cur + 1;
+    var val = null, who = -1;
+    for (var i = 0; i < upto; i++){
+      if (L[i].val !== null){ val = L[i].val; who = i; }
+    }
+    var local = (t % CYCLE) - ph.since;
+    var flash = (!ph.done && who === ph.cur && local >= 0 && local < 0.35);
+    return { val: val, who: who, ph: ph, flash: flash };
+  }
+
+  function cell(k, v, tone, small){
+    return '<div class="cell"><span class="k">' + k + '</span>' +
+      '<span class="v" style="color:var(--' + tone + ')' + (small ? ';font-size:.92rem' : '') + '">' + v + '</span></div>';
+  }
+
+  function updateOut(o){
+    var who = o.who >= 0 ? (PRE[o.who] + ' ' + shortName(o.who)) : '—';
+    var html = cell('최종 r.ViewDistanceScale', o.val === null ? '—' : o.val, o.val === null ? 'text-dim' : 'accent') +
+               cell('마지막으로 쓴 층', who, o.who >= 0 ? 'text' : 'text-dim', true);
+    if (html !== lastHtml){ out.innerHTML = html; lastHtml = html; }
+  }
+
+  function diagnosis(o){
+    if (o.val === null) return '아직 아무 값도 읽지 않았다.';
+    if (!o.ph.done) return '읽는 중 — 지금까지는 ' + PRE[o.who] + ' 층의 ' + o.val + ' 이다. 뒤 층이 같은 키를 덮을 수 있으니, 끝까지 읽은 뒤의 값이 최종이다.';
+    if (o.who === 5){
+      if (plat === 'Windows'){
+        return chk('isDef')
+          ? '⑥ 프로젝트 Windows 플랫폼 파일의 1 이 마지막이다. ⑤ 엔진 Windows 파일에는 키가 없어 ④의 1 이 내려오다가 ⑥ 에서 다시 덮였다(같은 값).'
+          : '⑥ 프로젝트 Windows 플랫폼 파일의 1 이 마지막이다. ⑤ 엔진 Windows 파일에는 키가 없다.';
+      }
+      return '⑥ 프로젝트 ' + plat + ' 플랫폼 파일의 1 이 마지막이다. ⑤ 의 0.70 을 덮었다.';
+    }
+    if (o.who === 4){
+      if (chk('isDef')) return '⑤ 엔진 ' + plat + ' 플랫폼 파일의 0.70 이 마지막이다. ④ 프로젝트 Default 의 1 을 덮었다 — 엔진 플랫폼 파일이 ④ 보다 뒤에 읽히기 때문이다.';
+      return '⑤ 엔진 ' + plat + ' 플랫폼 파일의 0.70 이 마지막이다. ④ 를 껐으므로 프로젝트는 값을 넣지 않았다.';
+    }
+    if (o.who === 3) return '④ 프로젝트 Default 의 1 이 최종이다. 이 플랫폼의 엔진 플랫폼 파일에는 이 키가 없다.';
+    return '② 엔진 기본 0.4 가 최종이다. 프로젝트에서 이 키에 값을 넣지 않았다.';
+  }
+
+  var v = Viz.view('cvIni', function(w){ return w < 520 ? 418 : 380; }, function(v){
+    var ctx = v.ctx, w = v.w, h = v.h, c = v.c;
+    if (!(w > 0) || !(h > 0)) return;
+
+    var o = outcome(v.t);
+    var L = layers();
+    var narrow = w < 520;
+    var pad = 10;
+    var boxW = narrow ? w - pad * 2 : 126;
+    var boxH = narrow ? 56 : 96;
+    var boxX = narrow ? pad : w - pad - boxW;
+    var boxY = narrow ? 8 : 30;
+    var cardW = narrow ? w - pad * 2 : boxX - pad - 12;
+    var cardH = narrow ? 40 : 38;
+    var gap = narrow ? 5 : 6;
+    var top = narrow ? boxY + boxH + 12 : boxY;
+
+    if (!narrow){
+      Viz.text(ctx, '[ViewDistanceQuality@0] · r.ViewDistanceScale', pad, 14, c.dim, 9.5, 'left');
+      var stat = o.ph.done ? '읽기 끝' : (PRE[o.ph.cur] + ' 읽는 중');
+      Viz.text(ctx, stat, w - pad, 14, o.ph.done ? c.dim : c.accent, 9.5, 'right');
+    }
+
+    for (var i = 0; i < NL; i++){
+      var y = top + i * (cardH + gap);
+      var active = (!o.ph.done && o.ph.cur === i);
+      Viz.roundRect(ctx, pad, y, cardW, cardH, 7);
+      ctx.fillStyle = active ? c.sf2 : c.sf;
+      ctx.fill();
+      ctx.lineWidth = active ? 2 : 1;
+      ctx.strokeStyle = active ? c.accent : c.line;
+      ctx.stroke();
+      Viz.text(ctx, PRE[i], pad + 9, y + cardH / 2, active ? c.accent : c.dim, 9.5, 'left');
+      var two = narrow ? splitName(L[i].name) : null;
+      if (two){
+        Viz.text(ctx, two[0], pad + 26, y + 14, active ? c.accent : c.dim, 9, 'left');
+        Viz.text(ctx, two[1], pad + 26, y + 28, active ? c.text : c.dim, 9, 'left');
+      } else {
+        Viz.text(ctx, L[i].name, pad + 26, y + cardH / 2, active ? c.text : c.dim, narrow ? 9 : 10, 'left');
+      }
+      if (L[i].val !== null){
+        Viz.text(ctx, L[i].val, pad + cardW - 8, y + cardH / 2, active ? c.accent : c.text, narrow ? 10 : 11, 'right');
+      } else if (L[i].note){
+        Viz.text(ctx, L[i].note, pad + cardW - 8, y + cardH / 2, c.dim, 9, 'right');
+      }
+    }
+
+    Viz.roundRect(ctx, boxX, boxY, boxW, boxH, 8);
+    ctx.fillStyle = c.sf2; ctx.fill();
+    ctx.lineWidth = o.flash ? 2.5 : 1.2;
+    ctx.strokeStyle = o.flash ? c.warn : (o.who >= 0 ? c.accent : c.line);
+    ctx.stroke();
+    if (narrow){
+      Viz.text(ctx, '최종 r.ViewDistanceScale', boxX + 10, boxY + 13, c.dim, 9, 'left');
+      Viz.text(ctx, o.val === null ? '—' : o.val, boxX + boxW - 10, boxY + 33, o.flash ? c.warn : (o.val === null ? c.dim : c.accent), 20, 'right');
+      Viz.text(ctx, o.who >= 0 ? ('마지막으로 쓴 층: ' + PRE[o.who]) : '아직 읽은 값이 없다', boxX + 10, boxY + 48, c.dim, 9, 'left');
+    } else {
+      Viz.text(ctx, '최종 값', boxX + 10, boxY + 14, c.dim, 9, 'left');
+      Viz.text(ctx, o.val === null ? '—' : o.val, boxX + boxW / 2, boxY + 46, o.flash ? c.warn : (o.val === null ? c.dim : c.accent), 24, 'center');
+      Viz.text(ctx, 'r.ViewDistanceScale', boxX + boxW / 2, boxY + 66, c.dim, 9, 'center');
+      Viz.text(ctx, o.who >= 0 ? ('마지막: ' + PRE[o.who]) : '—', boxX + boxW / 2, boxY + 83, c.dim, 9, 'center');
+    }
+
+    Viz.text(ctx, '위에서부터 읽는다 · 뒤에 읽은 층이 앞을 덮는다', w / 2, h - 12, c.dim, 9, 'center');
+
+    updateOut(o);
+    var msg = diagnosis(o);
+    if (msg !== lastVerdict){
+      verdict.textContent = msg;
+      verdict.className = 'verdict' + ((o.who === 4 && chk('isDef')) ? ' bad' : ' ok');
+      lastVerdict = msg;
+    }
+  });
+  if (!v) return;
+
+  var reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  if (reduce) v.t = NL * STEP + 0.8;
+  var loop = Viz.animate(v, function(){}, { paused: reduce });
+
+  function syncBtn(){
+    var on = !!(loop && loop.playing());
+    btnPlay.textContent = on ? '일시정지' : '재생';
+    btnPlay.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+
+  var PB = [['isWin', 'Windows'], ['isAnd', 'Android'], ['isIos', 'iOS']];
+  function setPlat(p){
+    plat = p;
+    for (var i = 0; i < PB.length; i++){
+      var b = document.getElementById(PB[i][0]);
+      if (b) b.setAttribute('aria-pressed', PB[i][1] === p ? 'true' : 'false');
+    }
+    v.render();
+  }
+  for (var pi = 0; pi < PB.length; pi++){
+    (function(k){
+      var b = document.getElementById(PB[k][0]);
+      if (b) b.addEventListener('click', function(){ setPlat(PB[k][1]); });
+    })(pi);
+  }
+
+  var CB = ['isDef', 'isPlat'];
+  for (var ci = 0; ci < CB.length; ci++){
+    var cb = document.getElementById(CB[ci]);
+    if (cb) cb.addEventListener('change', function(){ v.render(); });
+  }
+
+  btnPlay.addEventListener('click', function(){
+    if (!loop) return;
+    if (loop.playing()) loop.pause(); else loop.play();
+    syncBtn();
+  });
+  btnReset.addEventListener('click', function(){ v.t = 0; v.render(); });
+
+  v.render();
+  syncBtn();
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initIniStack);
+else initIniStack();
+</script>
+
+<script>
+/* CVar 우선순위 사다리 — IConsoleManager.h 의 ECVF_SetBy* 순서(낮음 → 높음).
+   낮은 우선순위가 값을 쓰려 하면 ConsoleManager.cpp 의 로그를 남기고 무시된다.
+   기기 프로필의 sg.* 는 DeviceProfileManager.cpp 에서 Scalability 우선순위로 설정된다. */
+function initPriorityLadder(){
+  if (!window.Viz) return;
+  var btnPlay = document.getElementById('prPlay');
+  var btnReset = document.getElementById('prReset');
+  var out = document.getElementById('prOut');
+  var verdict = document.getElementById('prVerdict');
+  if (!btnPlay || !btnReset || !out || !verdict) return;
+
+  var PRI = ['Constructor', 'Scalability', 'GameSetting', 'ProjectSetting', 'SystemSettingsIni',
+             'DeviceProfile', 'GameOverride', 'ConsoleVariablesIni', 'Hotfix', 'Preview',
+             'Commandline', 'Code', 'Console'];
+  var STEP = 1.9, APPLY = 1.0, NST = 4, HOLD = 2.6, CYCLE = NST * STEP + HOLD;
+  var LOG = [
+    "Setting the console variable 'r.ViewDistanceScale'",
+    "with 'SetByScalability' was ignored as it is lower",
+    "priority than the previous 'SetByDeviceProfile'.",
+    "Value remains '0.5'"
+  ];
+  var lastHtml = '';
+
+  function chk(id){ var el = document.getElementById(id); return !!(el && el.checked); }
+  function pri(name){
+    for (var i = 0; i < PRI.length; i++){ if (PRI[i] === name) return i; }
+    return -1;
+  }
+
+  function scenario(){
+    var direct = chk('prDirect'), sg = chk('prSg');
+    var steps = [];
+    var last = { val: '0.4', by: 'Scalability' };
+    steps.push({ who: 'Scalability', val: '0.4', applied: true, after: last, label: 'sg.ViewDistanceQuality=0' });
+
+    if (sg){
+      last = { val: '0.4', by: 'Scalability' };
+      steps.push({ who: 'Scalability', val: '0.4', applied: true, after: last, label: '기기 프로필 sg.ViewDistanceQuality=0' });
+    } else if (direct){
+      last = { val: '0.5', by: 'DeviceProfile' };
+      steps.push({ who: 'DeviceProfile', val: '0.5', applied: true, after: last, label: '기기 프로필 r.ViewDistanceScale=0.5' });
+    } else {
+      steps.push({ who: null, val: null, applied: false, skip: true, after: last, label: '기기 프로필 CVar 없음' });
+    }
+
+    var pass = pri('Scalability') >= pri(last.by);
+    if (pass) last = { val: '1.0', by: 'Scalability' };
+    steps.push({ who: 'Scalability', val: '1.0', applied: pass, after: last, label: '옵션 메뉴 시야 거리 3' });
+
+    last = { val: '2', by: 'Console' };
+    steps.push({ who: 'Console', val: '2', applied: true, after: last, label: '콘솔 r.ViewDistanceScale 2' });
+    return steps;
+  }
+
+  function state(t){
+    var tt = t % CYCLE;
+    var S = scenario();
+    var idx = Math.floor(tt / STEP);
+    if (idx >= NST) return { idx: NST, local: tt - NST * STEP, S: S, shown: S[3].after, done: true };
+    var local = tt - idx * STEP;
+    var shown = local >= APPLY ? S[idx].after : (idx > 0 ? S[idx - 1].after : null);
+    return { idx: idx, local: local, S: S, shown: shown, done: false };
+  }
+
+  // 막힌 공은 55% 지점까지 갔다가 되돌아온다.
+  function ballF(local, blocked){
+    if (local < 0.25) return 0;
+    var p = (local - 0.25) / 0.75;
+    if (p > 1) p = 1;
+    if (!blocked) return p;
+    if (p < 0.6) return (p / 0.6) * 0.55;
+    return 0.55 - ((p - 0.6) / 0.4) * 0.13;
+  }
+
+  function cell(k, v, tone, small){
+    return '<div class="cell"><span class="k">' + k + '</span>' +
+      '<span class="v" style="color:var(--' + tone + ')' + (small ? ';font-size:.92rem' : '') + '">' + v + '</span></div>';
+  }
+
+  function updateOut(st){
+    var S = st.S;
+    function reached(i){ return st.done || st.idx > i || (st.idx === i && st.local >= APPLY); }
+    function stepCell(i, label){
+      var r, tone;
+      if (!reached(i)){ r = '대기'; tone = 'text-dim'; }
+      else if (S[i].skip){ r = '없음'; tone = 'text-dim'; }
+      else { r = S[i].val + ' ' + (S[i].applied ? '적용' : '무시'); tone = S[i].applied ? 'accent' : 'warn'; }
+      return cell(label, r, tone);
+    }
+    var html = cell('최종 r.ViewDistanceScale', st.shown ? st.shown.val : '—', st.shown ? 'accent' : 'text-dim') +
+      cell('LastSetBy', st.shown ? st.shown.by : '—', 'text', true) +
+      stepCell(0, '① Scalability') +
+      stepCell(1, '② 기기 프로필') +
+      stepCell(2, '③ 옵션 메뉴') +
+      stepCell(3, '④ Console');
+    if (html !== lastHtml){ out.innerHTML = html; lastHtml = html; }
+  }
+
+  function applyVerdict(){
+    var direct = chk('prDirect'), sg = chk('prSg');
+    var cls, msg;
+    if (sg && direct){
+      cls = ' ok';
+      msg = '둘 다 켜져 있으면 sg.* 방식을 먼저 적용하는 것으로 본다 — Scalability 우선순위라 옵션 변경이 통과한다.';
+    } else if (sg){
+      cls = ' ok';
+      msg = '기기 프로필의 sg.* 는 Scalability 우선순위로 설정된다. 옵션 메뉴도 같은 우선순위라 3단계가 통과한다.';
+    } else if (direct){
+      cls = ' bad';
+      msg = '기기 프로필의 r.* 는 DeviceProfile 우선순위다. 옵션 메뉴(Scalability)가 더 낮아 3단계가 무시된다 — 장면 2.';
+    } else {
+      cls = '';
+      msg = '기기 프로필에 넣은 CVar 가 없다. 2단계가 비어 있고 옵션 변경이 그대로 적용된다.';
+    }
+    verdict.textContent = msg;
+    verdict.className = 'verdict' + cls;
+  }
+
+  var v = Viz.view('cvPrio', function(w){ return w < 520 ? 470 : 424; }, function(v){
+    var ctx = v.ctx, w = v.w, h = v.h, c = v.c;
+    if (!(w > 0) || !(h > 0)) return;
+
+    var st = state(v.t);
+    var S = st.S;
+    var narrow = w < 520;
+    var pad = 10;
+    var boxW = narrow ? w - pad * 2 : 208;
+    var boxH = narrow ? 56 : 92;
+    var boxX = narrow ? pad : w - pad - boxW;
+    var boxY = 8;
+    var rowH = narrow ? 22 : 23;
+    var gap = 2;
+    var rowX = 16;
+    var rowW = narrow ? w - rowX - 10 : boxX - rowX - 14;
+    var rowsTop = narrow ? boxY + boxH + 22 : 26;
+    var bottom = rowsTop + PRI.length * (rowH + gap) - gap;
+    var shownVal = st.shown ? st.shown.val : '—';
+    var shownBy = st.shown ? st.shown.by : '—';
+
+    if (narrow){
+      Viz.text(ctx, '아래가 낮은 우선순위', w / 2, boxY + boxH + 10, c.dim, 9, 'center');
+    } else {
+      Viz.text(ctx, '우선순위 사다리 — 아래가 낮다', pad, 13, c.dim, 9.5, 'left');
+    }
+
+    // 값 상자
+    Viz.roundRect(ctx, boxX, boxY, boxW, boxH, 8);
+    ctx.fillStyle = c.sf2; ctx.fill();
+    ctx.lineWidth = 1.2; ctx.strokeStyle = st.shown ? c.accent : c.line; ctx.stroke();
+    if (narrow){
+      Viz.text(ctx, 'r.ViewDistanceScale', boxX + 10, boxY + 13, c.dim, 9, 'left');
+      Viz.text(ctx, shownVal, boxX + boxW - 10, boxY + 33, st.shown ? c.accent : c.dim, 20, 'right');
+      Viz.text(ctx, 'LastSetBy: ' + shownBy, boxX + 10, boxY + 48, c.dim, 9, 'left');
+    } else {
+      Viz.text(ctx, 'r.ViewDistanceScale', boxX + boxW / 2, boxY + 14, c.dim, 9, 'center');
+      Viz.text(ctx, shownVal, boxX + boxW / 2, boxY + 44, st.shown ? c.accent : c.dim, 26, 'center');
+      Viz.text(ctx, 'LastSetBy: ' + shownBy, boxX + boxW / 2, boxY + 70, c.text, 9.5, 'center');
+    }
+
+    // 사다리 — 위가 높은 우선순위
+    var activeName = (!st.done && st.idx < NST && S[st.idx].who) ? S[st.idx].who : null;
+    Viz.arrow(ctx, 7, bottom - 4, 7, rowsTop + 4, c.line, 1.5);
+    for (var i = 0; i < PRI.length; i++){
+      var rank = PRI.length - 1 - i;
+      var name = PRI[rank];
+      var y = rowsTop + i * (rowH + gap);
+      var act = (name === activeName);
+      Viz.roundRect(ctx, rowX, y, rowW, rowH, 5);
+      ctx.fillStyle = act ? c.sf2 : c.sf;
+      ctx.fill();
+      ctx.lineWidth = act ? 2 : 1;
+      ctx.strokeStyle = act ? c.accent : c.line;
+      ctx.stroke();
+      Viz.text(ctx, name, rowX + 8, y + rowH / 2, act ? c.accent : c.text, narrow ? 9 : 10, 'left');
+      if (st.shown && st.shown.by === name){
+        ctx.beginPath(); ctx.arc(rowX + rowW - 9, y + rowH / 2, 3, 0, Math.PI * 2);
+        ctx.fillStyle = c.accent; ctx.fill();
+      }
+    }
+
+    // 공 — 지금 설정 시도
+    var step = (!st.done && st.idx < NST) ? S[st.idx] : null;
+    if (step && step.who){
+      var rankB = -1;
+      for (var r = 0; r < PRI.length; r++){ if (PRI[r] === step.who) rankB = r; }
+      var rowIdx = PRI.length - 1 - rankB;
+      var startX = narrow ? w - 24 : rowX + rowW - 10;
+      var startY = rowsTop + rowIdx * (rowH + gap) + rowH / 2;
+      var endX = narrow ? w / 2 : boxX + boxW / 2;
+      var endY = narrow ? boxY + boxH + 2 : boxY + boxH / 2;
+      var blocked = !step.applied;
+      var f = ballF(st.local, blocked);
+      var bx = startX + (endX - startX) * f;
+      var by = startY + (endY - startY) * f;
+      var col = blocked ? c.warn : c.accent;
+
+      if (blocked && st.local > 0.55){
+        var dx = endX - startX, dy = endY - startY;
+        var len = Math.sqrt(dx * dx + dy * dy) || 1;
+        var nx = -dy / len, ny = dx / len;
+        var mx = startX + dx * 0.55, my = startY + dy * 0.55;
+        ctx.strokeStyle = c.warn; ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(mx - nx * 12, my - ny * 12);
+        ctx.lineTo(mx + nx * 12, my + ny * 12);
+        ctx.stroke();
+      }
+
+      ctx.beginPath(); ctx.arc(bx, by, 9, 0, Math.PI * 2);
+      ctx.fillStyle = col; ctx.fill();
+      Viz.text(ctx, step.val, bx, by + 0.5, c.sf, 9, 'center');
+    }
+
+    // 아래 로그·상태
+    var ly = h - 58;
+    if (st.done){
+      var blockedFinal = !S[2].applied;
+      Viz.text(ctx, blockedFinal
+        ? ('③ 은 무시됐다 — 최종 ' + shownVal + ', LastSetBy ' + shownBy)
+        : ('모두 적용 — 최종 ' + shownVal + ', LastSetBy ' + shownBy),
+        pad, h - 26, blockedFinal ? c.warn : c.accent, 9.5, 'left');
+    } else if (step && step.who){
+      Viz.text(ctx, (st.idx + 1) + '단계 · ' + step.who + ' → ' + step.val + ' (시도)', pad, ly, c.text, 9.5, 'left');
+      if (st.idx === 2 && !step.applied && st.local >= 0.7){
+        for (var li = 0; li < LOG.length; li++){
+          Viz.text(ctx, LOG[li], pad, ly + 12 + li * 11, c.warn, 9, 'left');
+        }
+      } else if (st.idx === 2 && step.applied && st.local >= 0.7){
+        Viz.text(ctx, '같은 Scalability 우선순위라 통과한다', pad, ly + 12, c.accent, 9, 'left');
+      } else if (st.local >= APPLY){
+        Viz.text(ctx, step.applied ? '적용 — 값이 바뀐다' : '무시 — 값이 바뀌지 않는다', pad, ly + 12, step.applied ? c.accent : c.warn, 9, 'left');
+      }
+    } else {
+      Viz.text(ctx, '기기 프로필에 넣은 CVar 가 없어 이 단계는 넘어간다', pad, ly, c.dim, 9.5, 'left');
+    }
+
+    updateOut(st);
+  });
+  if (!v) return;
+
+  var reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  if (reduce) v.t = NST * STEP + 0.8;
+  var loop = Viz.animate(v, function(){}, { paused: reduce });
+
+  function syncBtn(){
+    var on = !!(loop && loop.playing());
+    btnPlay.textContent = on ? '일시정지' : '재생';
+    btnPlay.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+
+  function restart(){
+    var paused = !!(loop && !loop.playing());
+    v.t = paused ? NST * STEP + 0.8 : 0;
+    v.render();
+  }
+
+  var CB = ['prDirect', 'prSg'];
+  for (var ci = 0; ci < CB.length; ci++){
+    var cb = document.getElementById(CB[ci]);
+    if (cb) cb.addEventListener('change', function(){ applyVerdict(); restart(); });
+  }
+
+  btnPlay.addEventListener('click', function(){
+    if (!loop) return;
+    if (loop.playing()) loop.pause(); else loop.play();
+    syncBtn();
+  });
+  btnReset.addEventListener('click', function(){ v.t = 0; v.render(); });
+
+  applyVerdict();
+  v.render();
+  syncBtn();
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initPriorityLadder);
+else initPriorityLadder();
+</script>
+
+</body>
+</html>

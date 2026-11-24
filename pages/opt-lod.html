@@ -1,0 +1,610 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>최적화 ① LOD — 화면 크기로 단계를 고른다</title>
+<meta name="note-title" content="최적화 ① LOD — 화면 크기로 단계를 고른다">
+<meta name="note-summary" content="LOD 는 거리가 아니라 화면에서 차지하는 크기로 고른다. 엔진의 선택 공식, Screen Size·LOD Group·Min LOD·LOD Bias 를 언제 어떻게 쓰는지, 모바일에서 단계를 정하는 법.">
+<meta name="note-tags" content="Optimization, LOD, StaticMesh, SkeletalMesh, Mobile">
+<meta name="note-order" content="1">
+<meta name="note-category" content="성능과 최적화">
+<link rel="stylesheet" href="../assets/style.css?v=440c6c87">
+<script src="../assets/viz.js?v=1f25acfe"></script>
+<style>
+.stage canvas{touch-action:none}
+.tablewrap{overflow-x:auto;margin:0 0 16px}
+.tablewrap table{margin:0}
+.tablewrap table.wide{min-width:560px}
+.tablewrap th{white-space:nowrap}
+.yn{font-family:ui-monospace,Consolas,monospace;font-size:.85rem}
+.yn.dep{color:var(--warn);font-weight:600}
+.yn.ok{color:var(--accent)}
+.ctl.range{display:block}
+.ctl.range label{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.ctl.range input[type="range"]{width:100%}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<p><a class="back" href="../index.html">&larr; 목차</a></p>
+
+<header class="site-head">
+<h1>최적화 ① LOD — 화면 크기로 단계를 고른다</h1>
+<p>LOD 는 거리가 아니라 화면에서 차지하는 크기로 고른다. 엔진의 선택 공식, Screen Size·LOD Group·Min LOD·LOD Bias 를 언제 어떻게 쓰는지, 모바일에서 단계를 정하는 법.</p>
+</header>
+
+<p class="note">시리즈: ① <b>LOD</b> · ② <a href="opt-culling.html">컬링</a> · ③ <a href="opt-scalability-config.html">품질 단계와 ini 순서</a></p>
+
+<article>
+
+<h2>1. LOD 가 하는 일과 언제 쓰나</h2>
+
+<p><b>LOD(Level of Detail)</b> 는 같은 메시를 여러 단계로 저장해 두고, 화면에서 <b>작게 보일 때 낮은 단계</b>를 그리는 장치다. 멀리 있는 바위 하나에 LOD0 의 삼각형과 정점을 전부 쓰면 화면에서는 몇 픽셀도 차지하지 않는데 비용은 그대로 낸다. 그 비용을 화면에 보이는 크기에 맞춰 줄이는 것이 LOD 다.</p>
+
+<p>줄어드는 것은 세 가지다.</p>
+
+<ul>
+<li><b>삼각형·정점</b> &mdash; 래스터화와 버텍스 셰이더에 드는 양</li>
+<li><b>메시 데이터를 읽는 비용</b> &mdash; 정점 버퍼·인덱스 버퍼 대역폭</li>
+<li><b>스켈레탈이면 스키닝과 본</b> &mdash; 단계마다 본을 빼면 애니메이션 비용도 함께 준다(5절)</li>
+</ul>
+
+<p><b>언제 쓰나.</b> 넓은 야외처럼 같은 메시가 많이 깔리는 곳, 캐릭터가 여럿인 장면, 그리고 모바일이다. 모바일은 GPU·CPU 여유와 메모리 대역폭이 데스크톱보다 적어서 같은 장면이라도 <b>더 이른 단계</b>에서 내려가야 한다. 그래서 플랫폼별 Screen Size(3절)와 Min LOD·쿡 제거(4절)가 모바일에서 특히 자주 쓰인다.</p>
+
+<p>반대로 <b>화면 가까이에서만 보이는 소품</b>이나 한 번뿐인 컷신용 메시는 단계를 나눌 이유가 적다. 단계를 만들면 메모리와 패키지 용량이 늘기 때문이다 &mdash; 그 반대급부를 4절에서 Min LOD 와 쿡 제거로 되돌린다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>절</th><th>무엇을 다루나</th><th>범위</th></tr></thead>
+<tbody>
+<tr><td>2</td><td>화면 크기 공식 &mdash; 엔진이 단계를 고르는 실제 계산</td><td>뷰 하나</td></tr>
+<tr><td>3</td><td>단계 수와 Screen Size &mdash; LOD Group, 자동 계산, 플랫폼별 값</td><td>에셋</td></tr>
+<tr><td>4</td><td>Min LOD 와 쿡 제거 &mdash; 플랫폼에서 아예 버리기</td><td>플랫폼·패키지</td></tr>
+<tr><td>5</td><td>스켈레탈 메시 &mdash; LOD Settings, 본 제거, LOD Bias</td><td>캐릭터</td></tr>
+<tr><td>6</td><td>깨지는 장면 모음 &mdash; 숫자로 보는 진단</td><td>진단</td></tr>
+<tr><td>7</td><td>확인하는 법 &mdash; 색으로 보기, 강제하기</td><td>도구</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>2. 엔진은 거리를 보지 않는다 &mdash; 화면 크기 공식</h2>
+
+<p>LOD 를 "몇 미터부터 LOD1" 처럼 거리로 생각하기 쉽다. 엔진은 <b>거리를 직접 쓰지 않는다.</b> <code>SceneManagement.cpp</code> 의 <code>ComputeBoundsScreenSize()</code> 가 바운딩 구가 화면에 투영된 크기를 재고, 그 값으로 단계를 고른다.</p>
+
+<pre><code>ScreenMultiple = max(0.5 × M[0][0], 0.5 × M[1][1])   // 투영 행렬
+ScreenRadius   = ScreenMultiple × R / max(1, D)
+ScreenSize     = ScreenRadius × 2</code></pre>
+
+<p><code>R</code> 은 바운딩 구 반지름, <code>D</code> 는 바운딩 구 중심과 카메라 사이 거리다. 결과인 <code>ScreenSize</code> 는 <b>바운딩 구가 화면에 투영된 지름을 화면 높이로 나눈 값</b>이다 &mdash; 픽셀이 아니라 비율이다.</p>
+
+<p>가로 화면에서 가로 FOV 를 유지하는 보통 카메라는 투영 행렬이 <code>M[0][0] = 1 / tan(가로FOV / 2)</code>, <code>M[1][1] = (가로 / 세로) / tan(가로FOV / 2)</code> 다. 그래서 위 식은 한 줄로 줄어든다.</p>
+
+<pre><code>ScreenSize = (가로 / 세로) / tan(가로 FOV / 2) × R / max(1, D)</code></pre>
+
+<p>가로 FOV 90&deg;, 16:9, <code>R</code> = 100 cm 를 넣으면 <code>ScreenSize ≈ 1.778 × 100 / D</code> 다. 거리별로 계산하면 이렇다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>거리 D</th><th>ScreenSize</th><th>메모</th></tr></thead>
+<tbody>
+<tr><td>150 cm</td><td class="yn">1.185</td><td>아주 가까움</td></tr>
+<tr><td>356 cm</td><td class="yn">0.499</td><td>예시 기준 LOD1 문턱(0.5) 근처</td></tr>
+<tr><td>711 cm</td><td class="yn">0.250</td><td>예시 기준 LOD2 문턱(0.25) 근처</td></tr>
+<tr><td>1422 cm</td><td class="yn">0.125</td><td>예시 기준 LOD3 문턱(0.125) 근처</td></tr>
+<tr><td>3000 cm</td><td class="yn">0.059</td><td>멀리</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>이 공식에서 바로 나오는 결과가 셋이다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>무엇을 바꾸나</th><th>공식에서</th><th>결과</th></tr></thead>
+<tbody>
+<tr><td><b>바운딩이 커진다</b> (R &uarr;)</td><td>R 이 커진다</td><td>같은 거리에서 ScreenSize 가 커져 <b>LOD 가 늦게 내려간다</b> &mdash; 더 먼 곳에서야 단계가 바뀐다</td></tr>
+<tr><td><b>FOV 를 좁힌다</b> (줌)</td><td>tan(FOV / 2) 가 작아진다</td><td>ScreenSize 가 커져 <b>같은 거리에서도 높은 LOD</b> 가 선택된다</td></tr>
+<tr><td><b>해상도를 낮춘다</b></td><td>바뀌는 항이 없다</td><td><b>LOD 선택은 그대로다</b> &mdash; 공식에 픽셀 수가 없다</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>실제 단계 선택은 <code>ComputeStaticMeshLOD()</code> 가 한다. 마지막 단계부터 거꾸로 보면서 조건을 처음 만족하는 <code>i</code> 를 고르고, Min LOD 를 적용한다.</p>
+
+<pre><code>마지막 LOD 부터 거꾸로:
+  (ScreenSize[i] × ScreenSizeScale × 0.5)² &gt; 화면 반지름²   인 첫 i
+  결과 = max(i, Min LOD)
+
+ScreenSizeScale = r.StaticMeshLODDistanceScale × 뷰의 LODDistanceFactor</code></pre>
+
+<p>부등호를 정리하면 <b><code>ScreenSize &lt; ScreenSize[i] × ScreenSizeScale</code></b> 과 같다 &mdash; 기준보다 작으면 그 단계라는 뜻이다. <code>r.StaticMeshLODDistanceScale</code> 의 기본값은 1 이고, 엔진 설명 그대로 <b>값을 올리면 전환이 더 일찍</b> 일어난다(2 면 두 배로 빠르게, 즉 절반 거리에서).</p>
+
+<h3>그림 &mdash; 멀어지는 바위와 LOD 단계</h3>
+
+<p><b>무엇을 보고 있나.</b> 옆에서 본 장면이다. 왼쪽 카메라에서 오른쪽 바위가 <b>150 cm &harr; 3000 cm</b> 를 약 12초 주기로 왕복한다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>그림의 요소</th><th>무엇인가</th></tr></thead>
+<tbody>
+<tr><td><b>왼쪽 삼각형과 부채꼴</b></td><td>카메라와 가로 FOV. FOV 를 좁히면 부채꼴이 좁아진다</td></tr>
+<tr><td><b>오른쪽 다각형(바위)</b></td><td>스태틱 메시 하나. 꼭짓점 수가 단계마다 줄어든다 &mdash; LOD0 24, LOD1 12, LOD2 8, LOD3 5</td></tr>
+<tr><td><b>바위 색과 <code>LOD n</code> 라벨</b></td><td>지금 선택된 단계. LOD0 accent &rarr; LOD1 text &rarr; LOD2 dim &rarr; LOD3 warn</td></tr>
+<tr><td><b>바위의 그려지는 크기</b></td><td>거리에 반비례해 작아진다(그림용으로 최소·최대 크기를 제한했다). 화면 크기가 작아지는 것을 눈으로 따라가기 위한 장치다</td></tr>
+<tr><td><b>아래 가로 막대</b></td><td>ScreenSize 0 &rarr; 1.2 선형. 세로 눈금이 각 단계의 전환 기준 <code>Screen Size[i] × r.StaticMeshLODDistanceScale</code>, 움직이는 표식이 현재 값</td></tr>
+<tr><td><b>맨 아래 숫자</b></td><td>거리 D, ScreenSize, 선택된 LOD, 삼각형 수</td></tr>
+<tr><td><b>기본값 안내</b></td><td>Screen Size <b>0.5 / 0.25 / 0.125</b> 와 삼각형 <b>1000 / 500 / 250 / 125</b> 는 <b>엔진 기본값이 아니라 예시값</b>이다. 삼각형 수는 LOD Group 의 <code>LODPercentTriangles = 50</code> 을 가정한 예시다</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>무엇을 보면 되나.</b> 바위가 멀어지면 표식이 왼쪽으로 가고, 눈금을 지날 때마다 꼭짓점이 줄어든다. 가까워지면 반대다. 단계는 <b>표식이 눈금을 넘는 순간에만</b> 바뀌고 그 사이에서는 거리만 변한다 &mdash; "거리 몇 m" 가 아니라 "화면 크기 몇" 이 기준이라는 뜻이다.</p>
+
+<div class="panel">
+  <div class="ctl">
+    <button type="button" id="lodPlay" aria-pressed="true">일시정지</button>
+    <button type="button" id="lodReset">처음으로</button>
+  </div>
+  <div class="ctl range">
+    <label for="lodS1">Screen Size (LOD1) <span class="val" id="lodS1V">0.500</span></label>
+    <input type="range" id="lodS1" min="0.05" max="1" step="0.01" value="0.5">
+  </div>
+  <div class="ctl range">
+    <label for="lodS2">Screen Size (LOD2) <span class="val" id="lodS2V">0.250</span></label>
+    <input type="range" id="lodS2" min="0.02" max="1" step="0.005" value="0.25">
+  </div>
+  <div class="ctl range">
+    <label for="lodS3">Screen Size (LOD3) <span class="val" id="lodS3V">0.125</span></label>
+    <input type="range" id="lodS3" min="0.01" max="1" step="0.005" value="0.125">
+  </div>
+  <div class="ctl range">
+    <label for="lodScale">r.StaticMeshLODDistanceScale <span class="val" id="lodScaleV">1.00</span></label>
+    <input type="range" id="lodScale" min="0.25" max="4" step="0.05" value="1">
+  </div>
+  <div class="ctl range">
+    <label for="lodMin">Min LOD <span class="val" id="lodMinV">0</span></label>
+    <input type="range" id="lodMin" min="0" max="3" step="1" value="0">
+  </div>
+  <div class="ctl range">
+    <label for="lodFov">FOV (가로) <span class="val" id="lodFovV">90&deg;</span></label>
+    <input type="range" id="lodFov" min="30" max="120" step="1" value="90">
+  </div>
+  <div class="ctl range">
+    <label for="lodR">Bounds 반지름 R <span class="val" id="lodRV">100 cm</span></label>
+    <input type="range" id="lodR" min="50" max="400" step="5" value="100">
+  </div>
+  <p class="hint">Screen Size 세 값은 <b>LOD1 &gt; LOD2 &gt; LOD3</b> 가 되도록 뒤 값을 자동으로 깎는다. 0.5 / 0.25 / 0.125 는 예시값이며 엔진 기본값이 아니다.</p>
+
+  <div class="stage" data-sim><canvas id="cvLod" aria-label="옆에서 본 장면. 왼쪽 카메라에서 오른쪽 바위가 150cm와 3000cm 사이를 왕복한다. 거리가 멀어질수록 바위가 작게 그려지고 꼭짓점 수가 LOD0 24개에서 LOD3 5개까지 줄어든다. 아래 막대에 각 LOD 전환 기준과 현재 화면 크기 표식이 보인다."></canvas></div>
+
+  <div class="readout" id="lodOut"></div>
+  <p class="verdict" id="lodNote"></p>
+</div>
+
+<p class="try"><b>해 볼 것.</b> ① <code>FOV (가로)</code> 를 30&deg; 로 내려 보라 &mdash; 같은 거리에서 바위가 화면에 더 크게 잡혀 LOD 가 한두 단계 올라가고 삼각형 수가 늘어난다. ② <code>Bounds 반지름 R</code> 을 키워 보라 &mdash; 바위가 크게 그려지고 전환이 더 먼 거리에서 일어난다. ③ <code>r.StaticMeshLODDistanceScale</code> 을 2 로 올려 보라 &mdash; 눈금이 오른쪽으로 옮겨 가고 전환이 절반 거리에서 일어난다. ④ <code>Min LOD</code> 를 1 로 두라 &mdash; 가까이 와도 LOD0 이 나오지 않고, readout 에 Min LOD 가 단계를 올렸다는 설명이 뜬다.</p>
+
+<h2>3. 단계 수와 Screen Size 정하기</h2>
+
+<p><b>언제 쓰나.</b> 메시의 LOD 단계 수를 정할 때, 단계마다 언제 바뀔지 정할 때, 같은 메시를 기기별로 다르게 하고 싶을 때다.</p>
+
+<p>새 스태틱 메시를 만들면 엔진은 에셋의 <b>LOD Group</b> 설정을 보고 단계를 만든다. 그룹별 기본값은 <code>BaseEngine.ini</code> 의 <code>[StaticMeshLODSettings]</code> 에 있다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>그룹</th><th>NumLODs</th><th>LODPercentTriangles</th><th>PixelError</th></tr></thead>
+<tbody>
+<tr><td>LevelArchitecture</td><td class="yn">4</td><td class="yn">50</td><td class="yn">12</td></tr>
+<tr><td>SmallProp</td><td class="yn">4</td><td class="yn">50</td><td class="yn">10</td></tr>
+<tr><td>LargeProp</td><td class="yn">4</td><td class="yn">50</td><td class="yn">10</td></tr>
+<tr><td>Deco</td><td class="yn">4</td><td class="yn">50</td><td class="yn">10</td></tr>
+<tr><td>Vista</td><td class="yn">1</td><td>&mdash;</td><td>&mdash;</td></tr>
+<tr><td>Foliage</td><td class="yn">1</td><td>&mdash;</td><td>&mdash;</td></tr>
+<tr><td>HighDetail</td><td class="yn">6</td><td class="yn">50</td><td class="yn">6</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><code>LODPercentTriangles = 50</code> 은 단계마다 전 단계의 <b>절반</b>으로 줄인다는 뜻이다. LOD0 1000 &rarr; LOD1 500 &rarr; LOD2 250 &rarr; LOD3 125 가 그래서 나온다. <b>Vista 와 Foliage 는 1단계</b>라서, 이 그룹으로 만들면 거리로 내려갈 단계 자체가 없다.</p>
+
+<p><b>언제 바뀔지는 Screen Size 가 정한다.</b> 스태틱 메시의 LOD 별 <code>Screen Size</code> 는 플랫폼마다 따로 지정할 수 있는 값(<code>FPerPlatformFloat</code>)이다. 디테일 패널에서 플랫폼 오버라이드를 추가하면 같은 메시라도 기기 성능에 맞는 기준을 쓸 수 있다.</p>
+
+<p>채우는 방법은 둘이다.</p>
+
+<ul>
+<li><b>Auto Compute LOD Distances</b>(<code>bAutoComputeLODScreenSize</code>)를 켜면 엔진이 계산해 채운다</li>
+<li>끄면 단계마다 <code>Screen Size</code> 를 <b>직접 넣는다</b></li>
+</ul>
+
+<p>직접 넣을 때는 단계가 내려갈수록 값이 <b>작아지도록</b> 둔다. 선택 규칙이 "ScreenSize 가 그 값보다 작으면 그 단계" 라서, 뒤 단계의 값이 앞 단계보다 크면 그 사이 구간에서 앞 단계를 건너뛴다.</p>
+
+<p class="note"><b>모바일의 흔한 관행</b>은 3~4단계로 두고 한 단계마다 삼각형을 약 절반으로 줄이는 것이다. 엔진 기본 그룹 대부분(4단계, 50%)도 그 모양이다. 다만 이는 엔진이 강제하는 규칙이 아니라 흔히 쓰는 출발점이고, 실제 값은 기기와 화면 크기에 맞춰 조정한다.</p>
+
+<h2>4. 플랫폼에서 아예 버리기 &mdash; Min LOD 와 쿡 제거</h2>
+
+<p><b>언제 쓰나.</b> 패키지 용량과 메모리를 줄여야 하는데, 이 플랫폼에서는 LOD0 이 필요 없다고 확정했을 때다. Screen Size 로는 "안 쓰는 단계" 를 고를 뿐이지, 그 단계의 데이터는 여전히 패키지에 남아 있다.</p>
+
+<p>스태틱 메시 에셋의 <b>Min LOD</b> 는 플랫폼별 값(<code>FPerPlatformInt</code>)이다. 모바일에서 1 로 두면 그 플랫폼에서는 <b>LOD0 을 쓰지 않는다.</b> 화면 크기로 LOD0 이 선택될 상황에서도 결과는 LOD1 이다.</p>
+
+<p>컴포넌트 단위로도 막을 수 있다. <code>StaticMeshComponent</code> 의 <code>bOverrideMinLOD</code> 를 켜고 <code>MinLOD</code> 를 넣으면 그 인스턴스만 하한이 달라진다.</p>
+
+<h3>품질 단계별 Min LOD</h3>
+
+<p>Min LOD 를 품질 단계마다 다르게 두려면 에셋의 <code>MinQualityLevelLOD</code>(<code>FPerQualityLevelInt</code>)를 쓴다. 쓰려면 프로젝트 설정에서 스위치를 켜야 한다.</p>
+
+<pre><code>; Config/DefaultEngine.ini
+[/Script/Engine.Engine]
+UseStaticMeshMinLODPerQualityLevels=True
+UseSkeletalMeshMinLODPerQualityLevels=True</code></pre>
+
+<p>어느 품질 단계를 쓸지는 <code>r.StaticMesh.MinLodQualityLevel</code> 과 <code>r.SkeletalMesh.MinLodQualityLevel</code> 이 정하고, 이 값은 <code>ViewDistanceQuality</code> 품질 그룹에 묶여 있다.</p>
+
+<h3>쿡할 때 데이터를 뺀다</h3>
+
+<p>Min LOD 를 정해도 데이터는 패키지에 남는다. 쿡할 때 아예 빼는 스위치가 따로 있다.</p>
+
+<pre><code>; Config/DefaultEngine.ini
+[ConsoleVariables]
+r.StaticMesh.StripMinLodDataDuringCooking=1
+r.SkeletalMesh.StripMinLodDataDuringCooking=1</code></pre>
+
+<p>엔진 설명 그대로 <b>MinLOD 아래 단계의 데이터를 쿡할 때 버린다.</b> 메모리와 용량이 줄지만, 그 플랫폼에서는 실행 중에 Min LOD 보다 좋은 단계로 <b>돌아갈 수 없다.</b> 그래서 에디터(쿡하지 않은 상태)와 기기의 화면이 달라진다 &mdash; 6절의 네 번째 장면이 이것이다.</p>
+
+<h2>5. 스켈레탈 메시</h2>
+
+<p><b>언제 쓰나.</b> 캐릭터가 여럿인 장면이다. 스태틱 메시와 달리 스켈레탈은 단계마다 <b>본 수</b>가 함께 줄어들 수 있어서, 스키닝과 애니메이션 비용까지 내려간다.</p>
+
+<p>여러 캐릭터가 함께 쓰는 <b>Skeletal Mesh LOD Settings</b> 에셋(<code>USkeletalMeshLODSettings</code>)에 LOD 별 <code>Screen Size</code>(플랫폼별 값)가 들어 있다. 같은 설정을 여러 메시에 공유할 수 있어서, 캐릭터 종류가 많은 게임에서 기준을 한곳에서 맞출 때 쓴다.</p>
+
+<p>단계마다 <code>BonesToRemove</code> 로 본을 뺄 수 있다. 손가락·얼굴 본처럼 멀리서는 보이지 않는 본을 빼면 스키닝과 애니메이션 비용이 준다.</p>
+
+<p><code>r.SkeletalMeshLODBias</code> 는 화면 크기로 고른 단계 <b>위에 더하는</b> 값이다. 엔진 코드에서는 <code>USkinnedMeshComponent</code> 가 <code>MinDesiredLODLevel</code> 에 이 값을 더한다. 양수면 더 낮은(거친) 단계로 간다. 엔진 설명에 <b>애니메이션 에디터 뷰포트에는 영향이 없다</b>고 적혀 있다.</p>
+
+<p>엔진 기본 <code>BaseScalability.ini</code> 의 시야 거리 품질별 값은 이렇다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>품질 단계</th><th>r.SkeletalMeshLODBias</th></tr></thead>
+<tbody>
+<tr><td><code>[ViewDistanceQuality@0]</code></td><td class="yn">2</td></tr>
+<tr><td><code>[ViewDistanceQuality@1]</code></td><td class="yn">1</td></tr>
+<tr><td><code>[ViewDistanceQuality@2]</code></td><td class="yn">0</td></tr>
+<tr><td><code>[ViewDistanceQuality@3]</code></td><td class="yn">0</td></tr>
+<tr><td><code>[ViewDistanceQuality@Cine]</code></td><td class="yn">0</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>낮은 품질 단계(@0)에서 Bias 2 는 화면 크기로 고른 단계보다 <b>두 단계 더 거친</b> 메시를 그린다는 뜻이다. 같은 캐릭터라도 품질 단계에 따라 스키닝 비용이 달라진다.</p>
+
+<h2>6. 깨지는 장면 모음</h2>
+
+<p>"LOD 가 예상과 다르게 동작한다" 는 대부분 아래 다섯 가지다. 숫자를 먼저 보고 원인을 따라가면 된다.</p>
+
+<div class="tablewrap">
+<table class="wide">
+<thead><tr><th>장면</th><th>숫자</th><th>원인</th><th>고치는 법</th></tr></thead>
+<tbody>
+<tr>
+<td><b>Bounds Scale 을 3 으로 키운 메시</b></td>
+<td>R 이 100 &rarr; 300 cm. 예시 기준 0.5 전환 거리가 약 356 &rarr; 약 1067 cm</td>
+<td>공식의 R 에 그대로 들어간다. 화면 크기가 3배로 재어진다</td>
+<td>Bounds Scale 을 1 로 되돌린다. 컬링이 일찍 되는 문제를 숨기려고 키우면 LOD 가 늦게 내려간다</td>
+</tr>
+<tr>
+<td><b>저격 조준으로 가로 FOV 90&deg; &rarr; 30&deg;</b></td>
+<td>tan 45&deg; = 1, tan 15&deg; &asymp; 0.268 &rarr; ScreenSize 약 <b>3.73배</b></td>
+<td>같은 거리·같은 바운딩인데 화면에 3.73배로 잡힌다. 멀리 있던 메시가 높은 LOD 로 올라온다</td>
+<td>줌 상태를 기준으로 예산을 잡는다. 필요하면 <code>r.StaticMeshLODDistanceScale</code> 을 올려 전체 전환을 앞당긴다(모든 뷰에 영향)</td>
+</tr>
+<tr>
+<td><b>화면 해상도를 50% 로 낮춤</b></td>
+<td>ScreenSize 불변 &rarr; 선택 단계 불변</td>
+<td>공식에 해상도(픽셀 수)가 없다. 화면 높이에 대한 비율만 본다</td>
+<td>해상도를 낮추면 픽셀 비용은 줄지만 그려지는 삼각형 수는 그대로다. 삼각형을 줄이려면 Screen Size·Min LOD·스케일러빌리티를 만진다</td>
+</tr>
+<tr>
+<td><b>모바일 Min LOD 1 + 쿡 제거</b></td>
+<td>기기에서 최고 품질이 <b>LOD1</b></td>
+<td>Min LOD 1 이 하한이고, 쿡 제거가 LOD0 데이터를 패키지에서 뺐다</td>
+<td>기기에서 확인한다. 빼기 전에 <code>r.ForceLOD 1</code> 로 미리 보고, 에디터와 기기의 차이를 전제로 튜닝한다</td>
+</tr>
+<tr>
+<td><b><code>r.SkeletalMeshLODBias</code> 를 0 으로 막음</b></td>
+<td>멀리 있는 캐릭터가 여전히 LOD1·2·3 으로 그려짐</td>
+<td>Bias 는 화면 크기로 고른 단계(<code>MinDesiredLODLevel</code>)에 더하는 값이다. 0 은 "아무것도 더하지 않는다" 는 뜻이지 LOD0 고정이 아니다</td>
+<td>디버그로 LOD0 을 강제하려면 <code>r.ForceLOD 0</code>. 배포에서는 화면 크기 기반 선택을 그대로 두고 Bias 로 품질 단계를 조절한다</td>
+</tr>
+</tbody>
+</table>
+</div>
+
+<h2>7. 확인하는 법</h2>
+
+<p>화면에서 단계가 언제 바뀌는지 눈으로 확인하는 도구가 셋이다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>무엇</th><th>어떻게</th><th>보이는 것</th></tr></thead>
+<tbody>
+<tr><td><b>Visualize LOD Coloration</b></td><td>뷰포트 표시 플래그에서 켠다</td><td>LOD 단계를 색으로 보여 준다. 전환 지점이 눈에 보인다</td></tr>
+<tr><td><code>r.ForceLOD N</code></td><td>콘솔에 입력. 끄려면 &minus;1</td><td>모든 메시를 N 단계로 강제한다. 단계별 모양과 비용을 비교할 때 쓴다</td></tr>
+<tr><td><b>스태틱 메시 에디터 뷰포트</b></td><td>메시를 열고 뷰포트를 본다</td><td>현재 <code>Screen Size</code> 가 표시된다 &mdash; 화면 높이에 대한 세로 비율</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>전환이 "툭" 튀는 지점을 찾았으면 그 자리에 서서 Screen Size 를 읽는다. 그 값이 지금 쓰는 기준과 얼마나 떨어져 있는지 보면, Screen Size 를 어느 쪽으로 얼마나 옮겨야 하는지 정할 수 있다.</p>
+
+<p class="note">에디터에서는 Min LOD 아래 단계의 데이터가 남아 있어 LOD0 이 보인다. 기기에서 확인할 때는 쿡 제거 여부까지 함께 봐야 한다(4절).</p>
+
+<h2>8. 공식 문서</h2>
+
+<ul>
+<li><a href="https://dev.epicgames.com/documentation/en-us/unreal-engine/creating-and-using-lods-in-unreal-engine">Creating and Using LODs in Unreal Engine</a> &mdash; LOD 생성과 LOD Group, Screen Size, 자동 계산의 기본 흐름</li>
+<li><a href="https://dev.epicgames.com/documentation/en-us/unreal-engine/optimizing-lod-screen-size-per-platform-in-unreal-engine">Optimizing LOD Screen Size Per-Platform in Unreal Engine</a> &mdash; 플랫폼별 Screen Size 오버라이드를 조정하는 방법</li>
+<li><a href="https://dev.epicgames.com/documentation/en-us/unreal-engine/static-mesh-editor-ui-in-unreal-engine">Static Mesh Editor UI in Unreal Engine</a> &mdash; 스태틱 메시 에디터의 LOD 관련 항목과 뷰포트 표시</li>
+<li><a href="https://dev.epicgames.com/documentation/en-us/unreal-engine/scalability-reference-for-unreal-engine">Scalability Reference for Unreal Engine</a> &mdash; ViewDistanceQuality 그룹과 품질 단계별 값</li>
+</ul>
+
+</article>
+
+<footer class="site-foot">
+<p>LOD 단계를 고르는 기준과 플랫폼별 하한을 다뤘다. 컬링은 ②편, 품질 단계와 ini 순서는 ③편에 있다.</p>
+</footer>
+
+</div>
+
+<script>
+/* 바위 LOD 시뮬레이션 — 확인된 공식을 그대로 쓴다.
+   ScreenSize = (16/9) / tan(FOV/2) × R / max(1, D)
+   선택: i = 3 → 1 로 내려오며 ScreenSize < ScreenSize[i] × r.StaticMeshLODDistanceScale 인 첫 i, 없으면 0
+   결과 = max(i, Min LOD) */
+function initLod(){
+  if (!window.Viz) return;
+  var btnPlay = document.getElementById('lodPlay');
+  var btnReset = document.getElementById('lodReset');
+  var out = document.getElementById('lodOut');
+  var note = document.getElementById('lodNote');
+  var elS1 = document.getElementById('lodS1');
+  var elS2 = document.getElementById('lodS2');
+  var elS3 = document.getElementById('lodS3');
+  var elScale = document.getElementById('lodScale');
+  var elMin = document.getElementById('lodMin');
+  var elFov = document.getElementById('lodFov');
+  var elR = document.getElementById('lodR');
+  var vS1 = document.getElementById('lodS1V');
+  var vS2 = document.getElementById('lodS2V');
+  var vS3 = document.getElementById('lodS3V');
+  var vScale = document.getElementById('lodScaleV');
+  var vMin = document.getElementById('lodMinV');
+  var vFov = document.getElementById('lodFovV');
+  var vR = document.getElementById('lodRV');
+  if (!btnPlay || !btnReset || !out || !note) return;
+  if (!elS1 || !elS2 || !elS3 || !elScale || !elMin || !elFov || !elR) return;
+
+  var TRI = [1000, 500, 250, 125];
+  var LOD_COLOR = ['accent', 'text', 'dim', 'warn'];
+  var state = { D: 150, screen: 0, raw: 0, lod: 0, R: 100, fov: 90, minLod: 0 };
+
+  function cell(k, val, tone){
+    return '<div class="cell"><span class="k">' + k + '</span>' +
+           '<span class="v" style="color:var(--' + tone + ')">' + val + '</span></div>';
+  }
+
+  function sync(t){
+    var s1 = parseFloat(elS1.value);
+    var s2 = Math.min(parseFloat(elS2.value), s1 - 0.01);
+    if (s2 < 0.02) s2 = 0.02;
+    var s3 = Math.min(parseFloat(elS3.value), s2 - 0.01);
+    if (s3 < 0.01) s3 = 0.01;
+    elS2.value = s2;
+    elS3.value = s3;
+
+    var scale = parseFloat(elScale.value);
+    var minLod = parseInt(elMin.value, 10);
+    var fov = parseFloat(elFov.value);
+    var R = parseFloat(elR.value);
+
+    vS1.textContent = s1.toFixed(3);
+    vS2.textContent = s2.toFixed(3);
+    vS3.textContent = s3.toFixed(3);
+    vScale.textContent = scale.toFixed(2);
+    vMin.textContent = String(minLod);
+    vFov.textContent = fov.toFixed(0) + '°';
+    vR.textContent = R.toFixed(0) + ' cm';
+
+    // 거리: 150 cm ↔ 3000 cm, 12초 주기
+    var D = 150 + 2850 * (0.5 - 0.5 * Math.cos(t * Math.PI / 6));
+    var screen = (16 / 9) / Math.tan(fov * Math.PI / 360) * R / Math.max(1, D);
+
+    var th = [1, s1, s2, s3];
+    var raw = 0;
+    for (var i = 3; i >= 1; i--){
+      if (screen < th[i] * scale){ raw = i; break; }
+    }
+    var lod = Math.max(raw, minLod);
+
+    state.D = D;
+    state.screen = screen;
+    state.raw = raw;
+    state.lod = lod;
+    state.R = R;
+    state.fov = fov;
+    state.minLod = minLod;
+
+    out.innerHTML =
+      cell('거리 D', D.toFixed(0) + ' cm · ' + (D / 100).toFixed(1) + ' m', 'text') +
+      cell('ScreenSize', screen.toFixed(3), 'text') +
+      cell('선택된 LOD', 'LOD' + lod, LOD_COLOR[lod]) +
+      cell('삼각형 수 (예시)', String(TRI[lod]), 'text');
+
+    var msg = '화면 크기 ' + screen.toFixed(3) + ' → LOD' + lod +
+              ' (삼각형 ' + TRI[lod] + '개, 예시). 기준보다 작아지면 그 단계로 내려간다.';
+    if (lod !== raw){
+      msg = '화면 크기로는 LOD' + raw + ' 이지만 Min LOD ' + minLod + ' 이 LOD' + lod +
+            ' 로 올렸다 — 이 플랫폼에서는 더 좋은 단계를 쓰지 않는다.';
+    }
+    if (screen > 1.2){
+      msg += ' 화면 크기가 막대 범위(1.2)를 넘어 표식은 오른쪽 끝에 붙어 있다.';
+    }
+    note.className = lod !== raw ? 'verdict bad' : 'verdict';
+    note.textContent = msg;
+  }
+
+  function draw(v){
+    var ctx = v.ctx, w = v.w, h = v.h, c = v.c;
+    if (!(w > 0) || !(h > 0)) return;
+    var pad = 14;
+    var groundY = h - 96;
+    var camX = pad + 6;
+    var camY = 18 + (groundY - 18) * 0.5;   // 시선 축. 바위(바운딩 구) 중심도 이 높이에 둔다
+    var apex = camX + 15;
+    var tanH = Math.tan(state.fov * Math.PI / 360);
+
+    // 제목
+    Viz.text(ctx, w < 460 ? '바위 LOD' : '바위 LOD — 화면 크기로 단계 선택', pad, 13, c.dim, 9.5, 'left');
+    var chip = 'LOD' + state.lod + ' · ' + state.screen.toFixed(2);
+    Viz.text(ctx, chip, w - pad, 13, c[LOD_COLOR[state.lod]], 10, 'right');
+
+    // 카메라와 시야 부채꼴
+    var L = w - pad - apex;   // 부채꼴은 오른쪽 끝까지. 위아래로 넘치는 부분은 아래 clip 이 자른다
+    if (L > 20){
+      ctx.save();
+      ctx.beginPath(); ctx.rect(0, 18, w, groundY - 18); ctx.clip();
+      ctx.beginPath();
+      ctx.moveTo(apex, camY);
+      ctx.lineTo(apex + L, camY - tanH * L);
+      ctx.lineTo(apex + L, camY + tanH * L);
+      ctx.closePath();
+      ctx.globalAlpha = 0.07; ctx.fillStyle = c.accent; ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = c.accent; ctx.lineWidth = 1; ctx.setLineDash([4, 4]);
+      ctx.beginPath(); ctx.moveTo(apex, camY); ctx.lineTo(apex + L, camY - tanH * L); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(apex, camY); ctx.lineTo(apex + L, camY + tanH * L); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+    ctx.fillStyle = c.text;
+    ctx.beginPath();
+    ctx.moveTo(camX, camY - 8);
+    ctx.lineTo(camX, camY + 8);
+    ctx.lineTo(camX + 15, camY);
+    ctx.closePath(); ctx.fill();
+    Viz.text(ctx, '카메라', camX + 7, camY + 22, c.dim, 9, 'center');
+
+    // 지면
+    Viz.ground(ctx, 0, w, groundY, 0, c);
+
+    // 바위 위치: 거리를 제곱근으로 펴서 가까운 쪽과 먼 쪽을 모두 보이게
+    var x0 = camX + 52, x1 = w - pad - 8;
+    var f = Math.sqrt((state.D - 150) / 2850);
+    var rockX = x0 + (x1 - x0) * Math.max(0, Math.min(1, f));
+    var rr = Math.min(46, Math.max(5, 30 * (state.R / 100) * (150 / Math.max(1, state.D))));
+    var rockCY = camY;   // 공식의 D 는 바운딩 구 중심~카메라 거리라서 중심을 시선 축에 맞춘다
+
+    // 다각형 바위
+    var n = [24, 12, 8, 5][state.lod];
+    var col = c[LOD_COLOR[state.lod]];
+    ctx.beginPath();
+    for (var k = 0; k < n; k++){
+      var a = -Math.PI / 2 + k * Math.PI * 2 / n;
+      var px = rockX + Math.cos(a) * rr;
+      var py = rockCY + Math.sin(a) * rr;
+      if (k === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.globalAlpha = 0.16; ctx.fillStyle = col; ctx.fill(); ctx.globalAlpha = 1;
+    ctx.lineWidth = 2; ctx.strokeStyle = col; ctx.stroke();
+    if (n <= 12){
+      ctx.fillStyle = col;
+      for (var k2 = 0; k2 < n; k2++){
+        var a2 = -Math.PI / 2 + k2 * Math.PI * 2 / n;
+        ctx.beginPath();
+        ctx.arc(rockX + Math.cos(a2) * rr, rockCY + Math.sin(a2) * rr, 1.6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    Viz.text(ctx, 'LOD' + state.lod, rockX, Math.max(32, rockCY - rr - 12), col, 10, 'center');
+
+    // 거리 표시
+    Viz.arrow(ctx, camX + 4, groundY + 11, rockX, groundY + 11, c.dim, 1);
+    Viz.text(ctx, 'D = ' + state.D.toFixed(0) + ' cm', w / 2, groundY + 23, c.dim, 9.5, 'center');
+
+    // Screen Size 막대 (0 → 1.2 선형)
+    var bx0 = pad + 2, bx1 = w - pad - 2, barY = h - 52;
+    Viz.text(ctx, 'Screen Size  0 → 1.2', bx0, barY - 12, c.dim, 9, 'left');
+    Viz.roundRect(ctx, bx0, barY - 2, bx1 - bx0, 4, 2);
+    ctx.fillStyle = c.sf2; ctx.fill();
+
+    var lastX = -1e9, lane = -1, off = [];
+    for (var j = 1; j <= 3; j++){
+      var thv = [0, parseFloat(elS1.value), parseFloat(elS2.value), parseFloat(elS3.value)][j] *
+                parseFloat(elScale.value);
+      if (thv > 1.2){ off.push('LOD' + j); continue; }
+      var tx = bx0 + Math.min(1, Math.max(0, thv / 1.2)) * (bx1 - bx0);
+      ctx.strokeStyle = c.line; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.moveTo(tx, barY - 6); ctx.lineTo(tx, barY + 6); ctx.stroke();
+      if (tx - lastX < 26) lane = (lane + 1) % 3; else lane = 0;
+      lastX = tx;
+      var ly = barY + 15 + lane * 12;
+      ctx.strokeStyle = c.line; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(tx, barY + 6); ctx.lineTo(tx, ly - 5); ctx.stroke();
+      var align = tx < bx0 + 30 ? 'left' : (tx > bx1 - 30 ? 'right' : 'center');
+      Viz.text(ctx, 'LOD' + j, tx, ly, c.text, 9, align);
+    }
+    if (off.length){
+      Viz.text(ctx, off.join('·') + ' > 1.2', bx1, barY - 12, c.dim, 9, 'right');
+    }
+
+    // 현재 화면 크기 표식
+    var mx = bx0 + Math.min(1, Math.max(0, state.screen / 1.2)) * (bx1 - bx0);
+    ctx.strokeStyle = c.accent; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(mx, barY - 14); ctx.lineTo(mx, barY + 6); ctx.stroke();
+    ctx.fillStyle = c.accent;
+    ctx.beginPath();
+    ctx.moveTo(mx, barY + 9);
+    ctx.lineTo(mx - 4, barY + 2);
+    ctx.lineTo(mx + 4, barY + 2);
+    ctx.closePath(); ctx.fill();
+  }
+
+  var v = Viz.view('cvLod', function(w){ return w < 520 ? 320 : 300; }, draw);
+  if (!v) return;
+
+  var reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  if (reduce) v.t = 2;
+  var loop = Viz.animate(v, function(view, t){ sync(t); }, { paused: reduce });
+
+  function syncBtn(){
+    var on = !!(loop && loop.playing());
+    btnPlay.textContent = on ? '일시정지' : '재생';
+    btnPlay.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+  btnPlay.addEventListener('click', function(){
+    if (!loop) return;
+    if (loop.playing()) loop.pause(); else loop.play();
+    syncBtn();
+  });
+  btnReset.addEventListener('click', function(){
+    v.t = 0;
+    sync(0);
+    v.render();
+  });
+
+  var inputs = [elS1, elS2, elS3, elScale, elMin, elFov, elR];
+  for (var i2 = 0; i2 < inputs.length; i2++){
+    inputs[i2].addEventListener('input', function(){ sync(v.t); v.render(); });
+  }
+
+  sync(v.t);
+  v.render();
+  syncBtn();
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initLod);
+else initLod();
+</script>
+
+</body>
+</html>

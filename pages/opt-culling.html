@@ -1,0 +1,1158 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>최적화 ② 컬링 — 배경이 툭툭 사라지는 이유</title>
+<meta name="note-title" content="최적화 ② 컬링 — 배경이 툭툭 사라지는 이유">
+<meta name="note-summary" content="그리지 않을 것을 고르는 방법들. 거리 컬링이 실제로 쓰는 거리 공식, Cull Distance Volume 의 숨은 조건, 툭 사라지는 이유와 페이드, 오클루전 지연, 그림자 컬링, 증상으로 원인을 가르는 법.">
+<meta name="note-tags" content="Optimization, Culling, CullDistanceVolume, Occlusion, Mobile">
+<meta name="note-order" content="2">
+<meta name="note-category" content="성능과 최적화">
+<link rel="stylesheet" href="../assets/style.css?v=440c6c87">
+<script src="../assets/viz.js?v=1f25acfe"></script>
+<style>
+.stage canvas{touch-action:none}
+.note{font-size:.85rem;color:var(--text-dim);margin:8px 0 18px;line-height:1.6}
+.tablewrap{overflow-x:auto;margin:0 0 16px}
+.tablewrap table{margin:0}
+.tablewrap table.wide{min-width:560px}
+.tablewrap th{white-space:nowrap}
+.scene{border:1px solid var(--line);border-radius:var(--radius);padding:10px 14px;background:var(--surface-2);margin:0 0 18px;font-size:.9rem;line-height:1.6}
+.scene ol{margin:6px 0 0;padding-left:1.3em}
+.sl input[type=range]{accent-color:var(--accent)}
+#cfPanel .sl label{white-space:normal;font-size:.78rem}
+#cfPanel .sl output{white-space:nowrap}
+#cfPanel .readout .v{font-size:1rem}
+@media (max-width:560px){
+  #cfPanel .sl, #ocPanel .sl{grid-template-columns:1fr auto}
+  #cfPanel .sl label, #ocPanel .sl label{grid-column:1 / -1;white-space:normal}
+  #cfPanel .sl input, #ocPanel .sl input{grid-column:1}
+  #cfPanel .sl output, #ocPanel .sl output{grid-column:2;text-align:right}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<p><a class="back" href="../index.html">&larr; 목차</a></p>
+
+<header class="site-head">
+<h1>최적화 ② 컬링 — 배경이 툭툭 사라지는 이유</h1>
+<p>그리지 않을 것을 고르는 방법들. 거리 컬링이 실제로 쓰는 거리 공식, Cull Distance Volume 의 숨은 조건, 툭 사라지는 이유와 페이드, 오클루전 지연, 그림자 컬링, 증상으로 원인을 가르는 법.</p>
+</header>
+
+<p class="note">시리즈: ① <a href="opt-lod.html">LOD</a> · ② <b>컬링</b> · ③ <a href="opt-scalability-config.html">품질 단계와 ini 순서</a></p>
+
+<article>
+
+<h2>1. 장면부터 — 배경이 툭툭 사라진다</h2>
+
+<p><b>레벨을 달리다 보면 배경 메시가 툭툭 사라진다.</b> 화면 가장자리도 아닌데 어느 순간 그 자리에서 없어지고, 카메라를 뒤로 돌리면 다시 나타난다. 메시의 <b>Desired Max Draw Distance</b> 때문일까?</p>
+
+<p>가장 흔한 원인은 <b>거리 컬링</b>이 맞다. 그런데 <b>그 거리를 정하는 곳은 하나가 아니다.</b> 컴포넌트에 직접 넣은 Desired Max Draw Distance 와 레벨에 놓은 Cull Distance Volume 이 먼저 거리를 정하고(둘 중 작은 값), 품질 단계가 바꾸는 <code>r.ViewDistanceScale</code> 이 그 값에 곱해진다. 페이드가 없으면 경계를 넘는 한 프레임에 그대로 사라진다.</p>
+
+<p>거리와 상관없이 비슷하게 보이는 원인도 있다. 프러스텀, 오클루전, 그림자 컬링은 <b>다른 것을 보고</b> 버리기 때문에 증상은 닮았어도 고치는 곳이 다르다.</p>
+
+<div class="scene">
+<b>이 페이지가 따라가는 네 장면.</b>
+<ol>
+<li>필드를 달리는데 <b>20 m 앞의 작은 돌</b>이 툭 사라진다 &mdash; 거리 컬링 (3~4절)</li>
+<li>모퉁이를 도는 순간 <b>건물이 한 박자 늦게</b> 나타난다 &mdash; 오클루전 지연 (6절)</li>
+<li>해질녘, 작게 보이는 물체의 <b>긴 그림자만</b> 통째로 사라진다 &mdash; 그림자 컬링 (7절)</li>
+<li>품질 옵션을 낮추자 <b>같은 물체가 더 가까이서</b> 사라진다 &mdash; 품질 단계 (3절)</li>
+</ol>
+</div>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>절</th><th>무엇을 보나</th><th>어디를 고치나</th></tr></thead>
+<tbody>
+<tr><td>2</td><td>컬링의 종류 &mdash; 무엇을 보고 버리나</td><td>&mdash;</td></tr>
+<tr><td>3</td><td>거리 컬링이 실제로 쓰는 거리와 공식</td><td>컴포넌트 · Cull Distance Volume · <code>r.ViewDistanceScale</code></td></tr>
+<tr><td>4</td><td>툭 사라지는 이유와 페이드</td><td>머티리얼 <code>DistanceCullFade</code> · <code>r.LODFadeTime</code></td></tr>
+<tr><td>5</td><td>프러스텀과 바운딩</td><td><code>Bounds Scale</code> · 표시 플래그 <code>Bounds</code></td></tr>
+<tr><td>6</td><td>오클루전 &mdash; 가려진 것을 버린다, 대신 늦다</td><td>오클루전 관련 콘솔 변수</td></tr>
+<tr><td>7</td><td>그림자 컬링</td><td><code>r.Shadow.RadiusThreshold</code></td></tr>
+<tr><td>8</td><td>증상으로 원인 가르기</td><td>&mdash;</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>2. 컬링의 종류 — 무엇을 보고 버리나</h2>
+
+<p>컬링은 모두 "안 보이는 것은 그리지 않는다" 는 같은 목적이지만, <b>무엇을 근거로 안 보인다고 판단하는지</b>가 다르다. 판단 근거가 다르면 증상도, 고치는 곳도 달라진다.</p>
+
+<div class="tablewrap">
+<table class="wide">
+<thead><tr><th>종류</th><th>무엇을 보고 버리나</th><th>비용</th><th>언제 쓰나</th></tr></thead>
+<tbody>
+<tr><td><b>거리 컬링</b></td><td>카메라와의 <b>거리</b>. 액터·컴포넌트의 최소/최대 그리기 거리와 Cull Distance Volume</td><td>거의 없다 &mdash; 거리 비교</td><td>거리를 지정해야 동작한다(기본은 무제한). 가장 먼저 줄이는 수단</td></tr>
+<tr><td><b>프러스텀 컬링</b></td><td>시야 절두체와 <b>바운딩</b>이 겹치는가</td><td>바운딩 계산</td><td>기본 프로젝트가 사용</td></tr>
+<tr><td><b>오클루전 컬링</b><br><span class="small">하드웨어 쿼리</span></td><td>다른 물체에 <b>가려졌는가</b>. GPU 에 물체마다 쿼리를 보낸다</td><td><b>쿼리 수만큼</b> 든다</td><td>기본 프로젝트가 사용. 먼 물체를 거리 컬링으로 먼저 줄이는 것이 싸다</td></tr>
+<tr><td><b>미리 계산한 가시성</b><br><span class="small">Precomputed Visibility</span></td><td>라이팅 빌드 때 미리 계산해 둔 가시성</td><td>런타임 계산 없음</td><td>저사양·모바일에 권장. <code>r.AllowPrecomputedVisibility</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<p class="note">기본 프로젝트가 쓰는 것은 <b>프러스텀 컬링과 하드웨어 오클루전 쿼리</b>다(공식 문서). 미리 계산한 가시성은 라이팅 빌드 때 만들어지고, 공식 문서는 저사양·모바일에 권장한다.</p>
+
+<p>이 중에서 <b>"카메라 방향과 상관없이 항상 같은 거리에서 사라진다"</b> 는 증상을 만드는 것은 거리 컬링뿐이다. 나머지는 카메라를 어디로 돌리느냐, 무엇이 앞을 막느냐에 따라 결과가 달라진다. 8절의 증상 표가 이 차이를 이용한다.</p>
+
+<h2>3. 거리 컬링이 실제로 쓰는 거리</h2>
+
+<p>거리 컬링은 "이 거리보다 멀면 안 그린다" 는 단순한 규칙이다. 문제는 <b>그 거리를 정하는 입력이 여러 개</b>라는 것이다. 컴포넌트에 직접 넣은 값, 레벨의 Cull Distance Volume, 품질 단계의 배율이 모두 들어간다.</p>
+
+<h3>디테일 패널에서 보는 곳</h3>
+
+<p>레벨에서 프리미티브 컴포넌트(스태틱 메시 등)를 선택하고 디테일 패널의 <b>LOD</b> 분류를 펼친다(고급 항목). 거리 컬링 관련 프로퍼티는 여기에 있다.</p>
+
+<div class="tablewrap">
+<table class="wide">
+<thead><tr><th>프로퍼티</th><th>내부 이름</th><th>뜻</th></tr></thead>
+<tbody>
+<tr><td><b>Desired Max Draw Distance</b><br><span class="small">편집 가능</span></td><td><code>LDMaxDrawDistance</code></td><td>이 컴포넌트에 직접 넣는 최대 그리기 거리. 주석 그대로 &mdash; <b>실제 최대 거리는 이 값과 이 오브젝트에 영향을 주는 볼륨 값 중 작은 값</b>(0 은 무시)이다</td></tr>
+<tr><td><b>Current Max Draw Distance</b><br><span class="small">읽기 전용</span></td><td><code>CachedMaxDrawDistance</code></td><td><b>실제로 쓰는 값.</b> Desired 와 볼륨 값을 합쳐 엔진이 넣어 둔다. 여기가 0 이면 무제한이다</td></tr>
+<tr><td><b>Min Draw Distance</b></td><td>&mdash;</td><td>이 거리보다 <b>가까우면</b> 안 그린다. 0 이면 제한 없음</td></tr>
+<tr><td><b>Never Distance Cull</b></td><td><code>bNeverDistanceCull</code></td><td>켜면 거리 컬링을 하지 않는다(무제한)</td></tr>
+<tr><td><b>Allow Cull Distance Volume</b></td><td><code>bAllowCullDistanceVolume</code></td><td>끄면 이 컴포넌트는 Cull Distance Volume 의 영향을 받지 않는다</td></tr>
+</tbody>
+</table>
+</div>
+
+<p class="note">원인을 찾을 때는 <b>Desired 가 아니라 Current 를 봐야 한다.</b> Desired 를 아무리 크게 넣어도 볼륨 값이 더 작으면 Current 는 볼륨 값이다. 반대로 Desired 가 0 이어도 볼륨이 값을 넣으면 Current 는 0 이 아니다.</p>
+
+<h3>실제로 쓰는 값 — 공식</h3>
+
+<pre><code>Current = min( Desired Max Draw Distance , Cull Distance Volume 이 정한 값 )
+          // 0 은 "제한 없음" 이라 min 에서 빠진다
+          // 둘 다 0 이면 무제한 (프록시의 최대 거리가 무한이 된다)
+          // Never Distance Cull 이면 0 (무제한)
+
+판정 거리 = Current × r.ViewDistanceScale
+            (0 이면 무제한)
+
+컬링 판정 = 카메라와의 거리 &gt; 판정 거리</code></pre>
+
+<p>엔진의 판정 함수는 <code>FViewInfo::IsDistanceCulled_AnyThread()</code> 다. 여기서 <b>최대 거리와 최소 거리 모두에</b> <code>r.ViewDistanceScale</code> 을 곱해 비교한다. 최소 거리도 품질 단계에 따라 같이 움직인다는 뜻이다.</p>
+
+<h3><code>r.ViewDistanceScale</code> — 품질 단계가 거리를 바꾼다</h3>
+
+<p>이 값은 <code>sg.ViewDistanceQuality</code> 품질 그룹에 묶여 있다. 엔진 기본 <code>BaseScalability.ini</code> 의 값은 이렇다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>품질 단계</th><th><code>r.ViewDistanceScale</code></th><th>같은 메시가 사라지는 거리</th></tr></thead>
+<tbody>
+<tr><td><code>ViewDistanceQuality@0</code> (낮음)</td><td>0.4</td><td>Current × 0.4</td></tr>
+<tr><td><code>@1</code></td><td>0.6</td><td>Current × 0.6</td></tr>
+<tr><td><code>@2</code></td><td>0.8</td><td>Current × 0.8</td></tr>
+<tr><td><code>@3</code> (에픽)</td><td>1.0</td><td>Current</td></tr>
+<tr><td><code>@Cine</code></td><td>10.0</td><td>Current × 10</td></tr>
+</tbody>
+</table>
+</div>
+
+<p class="note">엔진의 Android·iOS 플랫폼 ini 는 <code>@0</code> 을 <b>0.70</b>, <code>@1</code>~<code>@3</code> 을 <b>1.0</b> 으로 덮는다. 그래서 모바일에서는 "낮음" 으로 내려도 PC 의 낮음(0.4)만큼 거리가 당겨지지 않는다. 왜 그렇게 덮는지는 ③편에서 본다.</p>
+
+<h3>Cull Distance Volume — 크기별로 거리를 정한다</h3>
+
+<p>레벨 전체에 하나 놓고, <b>물체의 크기별로 다른 거리</b>를 주는 볼륨이다. 프로퍼티는 두 개다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>프로퍼티</th><th>뜻</th></tr></thead>
+<tbody>
+<tr><td><code>Cull Distances</code></td><td><b>Size</b> 와 <b>Cull Distance</b> 쌍의 배열. 크기 구간마다 거리를 적는다</td></tr>
+<tr><td><code>Enabled</code></td><td>볼륨을 켜고 끈다</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>엔진은 물체마다 <b>가장 가까운 Size</b> 를 골라 그 Cull Distance 를 쓴다. <b>보간하지 않는다.</b> 그래서 Size 사이의 값은 어느 한쪽으로 떨어진다.</p>
+
+<p>크기는 <b>바운딩 구의 지름</b>(<code>Bounds.SphereRadius × 2</code>)이다. <code>ACullDistanceVolume::GetPrimitiveMaxDrawDistances()</code> 가 이 값과 가장 가까운 Size 를 고른다. Cull Distance 0 은 무제한이다.</p>
+
+<p class="note"><b>공식 문서와 소스가 다르다.</b> 공식 문서(Volume Actors)는 크기를 <b>바운딩 박스의 가장 긴 변</b> 이라고 설명하지만, 5.8 소스는 <b>바운딩 구의 지름</b>을 쓴다. 값이 애매하게 걸리면 에디터에서 실제 <b>Current Max Draw Distance</b> 를 확인하는 편이 빠르다.</p>
+
+<h3>숨은 조건 — Static 만 영향을 받는다</h3>
+
+<p>볼륨 안에 있다고 모두 적용되는 것이 아니다. <code>ACullDistanceVolume::CanBeAffectedByVolumes()</code> 가 네 가지를 확인한다.</p>
+
+<ul>
+<li>오너 액터가 있을 것</li>
+<li><b>Mobility 가 Static</b> 일 것</li>
+<li><code>bAllowCullDistanceVolume</code> 이 켜져 있을 것</li>
+<li>보이는(Visible) 컴포넌트일 것</li>
+</ul>
+
+<p><b>그래서 Movable·Stationary 메시는 Cull Distance Volume 의 영향을 받지 않는다.</b> "같은 크기인데 어떤 메시만 더 멀리서 사라진다" 면 Mobility 를 먼저 본다. Static 만 볼륨에 반응하고, 나머지는 자기 Desired 값만 쓴다.</p>
+
+<p>또 하나: 볼륨 안에 있는지는 <b>컴포넌트 위치 한 점</b>(<code>GetComponentLocation()</code>)으로 판정한다. 큰 메시의 일부가 볼륨 밖으로 나가 있어도 중심점이 안이면 영향받는다.</p>
+
+<p>계산은 월드 컴포넌트가 갱신될 때 일어난다. <code>UWorld::UpdateCullDistanceVolumes()</code> 가 계산해서 각 컴포넌트의 <code>Current Max Draw Distance</code> 에 넣어 둔다.</p>
+
+<p>공식 문서는 <b>레벨 전체를 덮는 볼륨 하나</b>를 권장한다. 여러 볼륨이나 Desired 값과 겹치면 엔진이 <b>가장 작은 값(min)</b>을 고르기 때문에, 겹치는 순간 의도보다 가까이서 사라질 수 있다.</p>
+
+<h3>에디터에서 맞추는 법</h3>
+
+<ol>
+<li>레벨에 <b>Cull Distance Volume</b> 을 하나 놓고 레벨 전체를 덮게 스케일한다.</li>
+<li>볼륨의 <code>Cull Distances</code> 에 (Size, Cull Distance) 쌍을 넣는다. 아래는 <b>예시값</b>이다.</li>
+<li>메시를 선택해 <b>Current Max Draw Distance</b> 가 의도한 값인지 확인한다.</li>
+</ol>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>Size (바운딩 구 지름)</th><th>Cull Distance</th><th>의도</th></tr></thead>
+<tbody>
+<tr><td>80 cm</td><td>2000 cm (20 m)</td><td>작은 돌·소품은 가까이서 버린다</td></tr>
+<tr><td>300 cm</td><td>5000 cm (50 m)</td><td>중간 크기는 중간 거리까지</td></tr>
+<tr><td>1200 cm</td><td>0 (무제한)</td><td>큰 건물·바위는 거리로 버리지 않는다</td></tr>
+</tbody>
+</table>
+</div>
+
+<p class="note">이 80 / 300 / 1200 과 2000 / 5000 / 0 은 <b>설명을 위한 예시값</b>이다. 아래 시뮬레이션의 기본값도 같은 예시값을 쓴다. 실제 프로젝트 값은 레벨과 목표 성능에 맞춰 정한다.</p>
+
+<p><b>원인 확인용 표시 플래그.</b> <code>ShowFlag.DistanceCulledPrimitives 1</code> 을 켜면 <b>거리 컬링을 무시하고</b> 그린다(폴리지 같은 디테일 메시는 제외). 켰을 때 사라지던 것이 나타나면 거리 컬링이 원인이다.</p>
+
+<p class="small">근거 파일 &mdash; <code>PrimitiveComponent.h</code> · <code>PrimitiveComponent.cpp</code> · <code>CullDistanceVolume.cpp</code> · <code>World.cpp</code> · <code>SceneVisibility.cpp</code> (UE 5.8).</p>
+
+<h3>그림 1 — 필드를 달리는 카메라와 거리 컬링</h3>
+
+<p><b>무엇을 보고 있나.</b> 위에서 내려다본 필드(폭 200 m)를 카메라 점이 가운데 길을 따라 왼쪽 끝에서 오른쪽 끝으로 왕복한다. 물체 16개는 크기 세 종류(작음 80 cm · 중간 300 cm · 큼 1200 cm)이고 위치는 고정이다. 판정은 3절의 공식을 그대로 쓴다. 크기 80 / 300 / 1200 과 거리 기본값 2000 / 5000 / 0 은 <b>예시값</b>이다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>그림의 요소</th><th>무엇인가</th></tr></thead>
+<tbody>
+<tr><td><b>가운데 점</b></td><td>카메라. 길을 따라 600 cm/s 로 움직인다</td></tr>
+<tr><td><b>점선 원</b></td><td>크기 종류별 판정 거리. 카메라 둘레에 그린다. 값이 0 이면 그리지 않고 위쪽에 <b>무제한</b> 이라고 적는다</td></tr>
+<tr><td><b>채운 원</b></td><td>지금 그리는 물체. 원 크기는 크기 종류를 구분하는 표시일 뿐 실제 축척은 아니다</td></tr>
+<tr><td><b>회색 점선 원</b></td><td>컬링된 물체. 사라진 자리를 보이게 한 유령이다</td></tr>
+<tr><td><b>주황 테두리 + <code>이 메시</code></b></td><td>슬라이더가 직접 거는 강조 물체(중간 크기). Desired·Mobility 설정은 이 물체에만 적용된다</td></tr>
+<tr><td><b>작은 고리 + <code>툭</code></b></td><td>페이드가 꺼진 상태에서 방금 사라진 자리(0.3초 동안)</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>무엇을 보면 되나.</b> 처음에는 작은 돌들이 카메라에서 20 m 되는 순간 사라진다. <code>r.ViewDistanceScale</code> 을 내리면 그 거리가 줄고, <code>Desired Max Draw Distance</code> 를 올려도 Cull Distance Volume 값이 더 작으면 그대로다. <b>페이드를 켜면 고리가 사라지고 서서히 투명해진다.</b></p>
+
+<div class="panel" id="cfPanel">
+  <div class="ctl">
+    <button type="button" id="cfPlay" aria-pressed="true">일시정지</button>
+    <button type="button" id="cfReset">처음으로</button>
+  </div>
+  <div class="sl">
+    <label for="cfSmall"><code>Cull Distances: Size 80 → Cull Distance</code></label>
+    <input type="range" id="cfSmall" min="0" max="6000" step="100" value="2000">
+    <output id="cfSmallOut">2000 cm</output>
+  </div>
+  <div class="sl">
+    <label for="cfMid"><code>Cull Distances: Size 300 → Cull Distance</code></label>
+    <input type="range" id="cfMid" min="0" max="12000" step="100" value="5000">
+    <output id="cfMidOut">5000 cm</output>
+  </div>
+  <div class="sl">
+    <label for="cfLarge"><code>Cull Distances: Size 1200 → Cull Distance</code></label>
+    <input type="range" id="cfLarge" min="0" max="20000" step="100" value="0">
+    <output id="cfLargeOut">무제한</output>
+  </div>
+  <div class="sl">
+    <label for="cfScale"><code>r.ViewDistanceScale</code></label>
+    <input type="range" id="cfScale" min="0.2" max="2" step="0.05" value="1">
+    <output id="cfScaleOut">1.00</output>
+  </div>
+  <div class="sl">
+    <label for="cfDesired"><code>Desired Max Draw Distance</code> (이 메시)</label>
+    <input type="range" id="cfDesired" min="0" max="8000" step="100" value="0">
+    <output id="cfDesiredOut">0 (없음)</output>
+  </div>
+  <div class="ctl chk">
+    <label><input type="checkbox" id="cfStatic" checked> <b>Mobility = Static</b> (이 메시)</label>
+    <label><input type="checkbox" id="cfFade"> 머티리얼에 <b>DistanceCullFade</b></label>
+  </div>
+  <div class="sl">
+    <label for="cfFadeTime"><code>r.LODFadeTime</code></label>
+    <input type="range" id="cfFadeTime" min="0.1" max="2" step="0.05" value="0.25">
+    <output id="cfFadeTimeOut">0.25 초</output>
+  </div>
+  <div class="stage" data-sim="cullfield">
+    <canvas id="cvCull" aria-label="위에서 본 200미터 필드. 카메라가 가운데 길을 왕복하고, 물체 16개가 크기별 판정 거리에 따라 채운 원(보임)과 회색 점선 원(컬링됨)으로 바뀐다. 강조 물체 하나는 주황 테두리와 이 메시 라벨이 붙는다."></canvas>
+  </div>
+  <div class="readout" id="cfOut"></div>
+  <p class="verdict" id="cfVerdict"></p>
+</div>
+
+<p class="try"><b>해 볼 것.</b> ① 그대로 두고 <b>작은 돌들이 20 m 에서 툭 사라지는 것</b>을 본다. ② <code>r.ViewDistanceScale</code> 을 <b>0.7</b> 로 내리면 모두 더 가까이서 사라진다(품질 옵션을 낮춘 것과 같다). ③ <code>Desired Max Draw Distance (이 메시)</code> 를 <b>8000</b> 으로 올려도 CDV 값 5000 이 더 작아서 그대로다 &mdash; min 규칙. ④ <b>Mobility = Static</b> 을 끄면 CDV 가 안 먹어 이 메시만 끝까지 보인다. ⑤ <b>DistanceCullFade</b> 를 켜고 <code>r.LODFadeTime</code> 을 <b>1.5</b> 로 올리면 툭 대신 서서히 사라진다.</p>
+
+<p class="note"><b>모형이다.</b> 거리는 물체 중심까지의 2D 거리로 쟀고, Cull Distance Volume 은 가장 가까운 Size 를 그대로 고르는 규칙만 옮겼다. 강조하지 않은 물체는 Static 이라고 두었다. 80 / 300 / 1200 과 2000 / 5000 / 0 은 예시값이다.</p>
+
+<h2>4. 왜 "툭" 사라지나 — 페이드</h2>
+
+<p>거리 컬링 경계는 <b>한 값</b>이다. 페이드가 없으면 어느 프레임에는 있고 다음 프레임에는 없다. 이것이 "툭" 이다.</p>
+
+<p>엔진에는 경계에서 서서히 투명해지는 장치가 있지만 <b>자동으로 켜지지 않는다.</b> 프리미티브 컴포넌트가 아니라 <b>머티리얼이 <code>DistanceCullFade</code> 노드를 쓸 때만</b> 동작한다. 머티리얼 컴파일 결과 <code>bUsesDistanceCullFade</code> 가 켜지고 프록시의 <code>IsUsingDistanceCullFade()</code> 가 참이어야 한다. 없으면 경계를 넘는 순간 그대로 사라진다.</p>
+
+<p class="note"><b>흔한 구성.</b> <code>DistanceCullFade</code> 출력을 <code>DitherTemporalAA</code> 로 디더링해 마스크드 머티리얼의 <b>Opacity Mask</b> 에 연결한다.</p>
+
+<div class="tablewrap">
+<table class="wide">
+<thead><tr><th>콘솔 변수</th><th>기본값</th><th>뜻</th></tr></thead>
+<tbody>
+<tr><td><code>r.LODFadeTime</code></td><td>0.25</td><td>"How long LOD takes to fade (in seconds)." 페이드에 걸리는 시간</td></tr>
+<tr><td><code>r.DistanceFadeMaxTravel</code></td><td>1000</td><td>"Max distance that the player can travel during the fade time." 페이드 동안 경계 밖으로 이 거리까지는 살려 둔다</td></tr>
+<tr><td><code>r.DisableLODFade</code></td><td>&mdash;</td><td>"Disable fading for distance culling". 거리 컬링 페이드를 끈다</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>어떻게 쓰나.</b> 페이드 시간과 추적 거리는 콘솔 변수로 정한다. 프로젝트 기본값으로 두려면 ini 에 적는다.</p>
+
+<pre><code>; DefaultEngine.ini — 엔진 기본값을 그대로 적은 예
+[SystemSettings]
+r.LODFadeTime=0.25
+r.DistanceFadeMaxTravel=1000</code></pre>
+
+<p><b>깨지는 장면.</b> 빠르게 달리는 게임에서 <code>r.DistanceFadeMaxTravel</code> 이 짧으면, 페이드가 끝나기 전에 카메라가 그 한도를 넘어 물체가 <b>페이드 도중에 잘린다.</b> 1000 cm 는 10 m 이므로, 0.25초 동안 10 m 를 넘게 지나가는 이동에서는 경계가 다시 끊겨 보일 수 있다.</p>
+
+<p class="note">페이드는 <b>머티리얼마다</b> 다르다. 같은 레벨에서 어떤 메시는 서서히 사라지고 어떤 메시는 툭 사라진다면, 두 메시의 머티리얼 그래프를 비교한다. <code>DistanceCullFade</code> 노드가 없는 쪽이 툭 사라진다.</p>
+
+<h2>5. 프러스텀과 바운딩 — 화면 밖이면 안 그린다</h2>
+
+<p>프러스텀 컬링은 <b>시야 절두체</b>와 물체의 <b>바운딩</b>이 겹치는지를 본다. 겹치면 그린다. 거리와 무관하므로 카메라를 돌리면 결과가 바뀐다.</p>
+
+<ul>
+<li><b>바운딩을 키우면</b>(<code>Bounds Scale</code>) 화면 밖에서도 그린다. 대신 비용이 늘어난다.</li>
+<li><b>바운딩이 실제 모양보다 작으면</b> 화면 안에 있는데도 사라질 수 있다. 머티리얼로 정점을 크게 움직이는 메시가 대표적이다. 바운딩은 원본 메시를 기준으로 계산되기 때문이다.</li>
+</ul>
+
+<p><b>확인.</b> 표시 플래그 <code>Bounds</code> 를 켜면 각 물체의 바운딩이 보인다. 화면 가장자리에서 사라지는 물체의 바운딩이 절두체 밖으로 나가는지 눈으로 확인할 수 있다.</p>
+
+<p><b>깨지는 장면.</b> 머티리얼로 정점을 바깥쪽으로 크게 밀어내는 나무가 있다. 바운딩은 원본 메시 크기 그대로라 실제로 그려지는 잎보다 작다. 카메라를 옆으로 돌리면, 화면 가장자리에 잎이 아직 걸쳐 있는데도 <b>바운딩이 절두체를 벗어나는 순간</b> 나무가 통째로 사라진다. 바운딩이 메시를 제대로 감싸고 있다면 이런 일은 없다 &mdash; 일부라도 화면에 보이면 바운딩도 절두체와 겹치기 때문이다. 고치려면 <code>Bounds Scale</code> 을 정점이 움직이는 범위만큼만 키운다.</p>
+
+<h2>6. 오클루전 — 가려진 것을 버린다, 대신 늦다</h2>
+
+<p>오클루전 컬링은 <b>다른 물체에 가려진 것</b>을 버린다. 기본 프로젝트는 하드웨어 오클루전 쿼리를 쓴다. GPU 에 물체마다 "이게 가려졌나" 를 묻는 방식이라 <b>쿼리 수만큼 비용이 든다.</b> 그래서 거리 컬링으로 먼 물체를 먼저 줄이는 것이 싸다(공식 문서).</p>
+
+<p>대가가 하나 있다. <b>GPU 의 대답은 나중 프레임에 도착한다.</b> 가려져 있다가 드러난 물체는 <b>늦게 나타난다</b>(팝 인). 모퉁이를 돌 때 건물이 한 박자 늦게 뜨는 것이 이것이다.</p>
+
+<div class="tablewrap">
+<table class="wide">
+<thead><tr><th>콘솔 변수</th><th>기본값</th><th>뜻</th></tr></thead>
+<tbody>
+<tr><td><code>r.AllowOcclusionQueries</code></td><td>켜짐</td><td>0 이면 오클루전 쿼리를 끈다. 원인 확인용</td></tr>
+<tr><td><code>r.Mobile.EnableOcclusionExtraFrame</code></td><td>켜짐</td><td>"Whether to allow extra frame for occlusion culling (enabled by default)". 모바일에서 한 프레임 더 늦을 수 있다</td></tr>
+<tr><td><code>r.HZBOcclusion</code></td><td>&mdash;</td><td>하드웨어 쿼리 대신 HZB 방식으로 오클루전을 고른다</td></tr>
+<tr><td><code>r.NeverOcclusionTestDistance</code></td><td>코드 0</td><td>"When the distance between the viewpoint and the bounding sphere center is less than this, never occlusion cull." 이보다 가까우면 오클루전 판정을 하지 않는다</td></tr>
+<tr><td><code>r.OcclusionFeedback.Enable</code></td><td>0</td><td>렌더링 피드백 기반 오클루전. 현재 모바일 렌더링에서만 동작</td></tr>
+</tbody>
+</table>
+</div>
+
+<p class="note">엔진의 Android·iOS 플랫폼 ini 는 <code>r.NeverOcclusionTestDistance</code> 를 <b>모든 <code>ViewDistanceQuality</code> 단계에서 200</b> 으로 둔다. 카메라에서 바운딩 구 중심까지 2 m 안인 물체는 오클루전으로 버리지 않는다는 뜻이다.</p>
+
+<p><b>디버그.</b> <code>r.VisualizeOccludedPrimitives 1</code> 은 가려져 컬링된 물체를 박스로 보여 준다. <code>stat initviews</code> 는 컬링에 걸린 시간과 개수를 보여 준다. <code>FreezeRendering</code> 은 컬링 결과를 멈춘 채 카메라만 움직여 무엇이 버려졌는지 확인할 때 쓴다.</p>
+
+<h3>그림 2 — 오클루전 결과는 늦게 온다</h3>
+
+<p><b>무엇을 보고 있나.</b> 위에서 본 장면이다. 카메라가 왼쪽 세로 경로를 따라 위에서 아래로 움직이고, 가운데 벽(막대) 뒤에 건물이 있다. 카메라가 벽 아래로 내려오면 건물이 보이기 시작한다. 1 프레임을 0.25초로 늘린 슬로 모션이다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>그림의 요소</th><th>무엇인가</th></tr></thead>
+<tbody>
+<tr><td><b>카메라 점 + 세로 점선</b></td><td>카메라와 이동 경로</td></tr>
+<tr><td><b>회색 막대</b></td><td>벽. 카메라와 건물 사이를 막는다</td></tr>
+<tr><td><b>강조색 사각형</b></td><td>지금 그리는 건물</td></tr>
+<tr><td><b>경고색 점선 사각형 + <code>아직 안 그림</code></b></td><td>실제로는 보이는데 쿼리 결과가 아직 도착하지 않아 안 그리는 프레임</td></tr>
+<tr><td><b>회색 점선 사각형</b></td><td>가려졌다고 판정해 안 그리는 건물</td></tr>
+<tr><td><b>카메라 → 건물 점선</b></td><td>시선. 경고색이면 벽에 막혀 있다</td></tr>
+<tr><td><b>오른쪽 위 <code>프레임 n</code></b></td><td>지금이 몇 번째 프레임인지</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>무엇을 보면 되나.</b> 건물이 시선에 들어온 뒤에도 <b>1프레임(또는 2프레임) 동안</b> 경고색 점선으로 남는다. 속도를 올리면 그 거리가 길어진다. 오클루전 쿼리를 끄면 경고가 사라지는 대신 그린 물체 수가 항상 1이 된다.</p>
+
+<div class="panel" id="ocPanel">
+  <div class="ctl">
+    <button type="button" id="ocPlay" aria-pressed="true">일시정지</button>
+    <button type="button" id="ocReset">처음으로</button>
+  </div>
+  <div class="ctl chk">
+    <label><input type="checkbox" id="ocQueries" checked> <code>r.AllowOcclusionQueries</code> = 1</label>
+    <label><input type="checkbox" id="ocExtra"> <code>r.Mobile.EnableOcclusionExtraFrame</code> = 1</label>
+  </div>
+  <div class="sl">
+    <label for="ocSpeed">카메라 속도</label>
+    <input type="range" id="ocSpeed" min="1" max="10" step="1" value="4">
+    <output id="ocSpeedOut">4 %/프레임</output>
+  </div>
+  <div class="stage" data-sim="occlusion">
+    <canvas id="cvOcc" aria-label="위에서 본 장면. 카메라가 왼쪽 세로 경로를 따라 움직이고, 가운데 벽 뒤의 건물이 보이기 시작하면 오클루전 쿼리 결과가 늦게 도착해 한두 프레임 동안 경고색 점선으로 남는다."></canvas>
+  </div>
+  <div class="readout" id="ocOut"></div>
+  <p class="verdict" id="ocVerdict"></p>
+</div>
+
+<p class="try"><b>해 볼 것.</b> 카메라 속도를 <b>8~10</b> 으로 올리고 <b><code>r.Mobile.EnableOcclusionExtraFrame</code></b> 을 켜 보라. 건물이 한 박자 더 늦게 나타나고, 늦게 나타나는 거리도 길어진다. 그 상태에서 <b><code>r.AllowOcclusionQueries</code></b> 를 끄면 경고가 사라지는 대신 <b>그린 물체 수가 1 / 1</b> 로 고정된다.</p>
+
+<p class="note">모형이다. 실제 엔진은 물체마다 쿼리를 보내고 결과를 비동기로 받는다. 여기서는 그 지연을 <b>프레임 N개</b>로 단순화했고, 카메라 속도는 화면 높이 대비 프레임당 이동량으로 나타냈다.</p>
+
+<h2>7. 그림자 컬링 — 물체는 보이는데 그림자만 사라진다</h2>
+
+<p>그림자를 그리는 것도 비싸다. 엔진은 <b>화면에서 너무 작은 그림자 캐스터</b>를 버린다. 기준은 <code>r.Shadow.RadiusThreshold</code> 이고, 값은 <b>화면 공간에서의 바운딩 구 반지름</b>이다.</p>
+
+<blockquote>"Cull shadow casters if they are too small, value is the minimal screen space bounding sphere radius."</blockquote>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>품질 단계 (<code>ShadowQuality</code>)</th><th><code>r.Shadow.RadiusThreshold</code></th></tr></thead>
+<tbody>
+<tr><td><code>@0</code> (낮음)</td><td>0.06</td></tr>
+<tr><td><code>@1</code></td><td>0.05</td></tr>
+<tr><td><code>@2</code></td><td>0.04</td></tr>
+<tr><td><code>@3</code> (에픽)</td><td>0.01</td></tr>
+</tbody>
+</table>
+</div>
+
+<p class="note">이 표는 엔진 기본(<code>BaseScalability.ini</code>)이다. 엔진의 Android · iOS 플랫폼 ini 는 네 단계 모두 <b>0.06</b> 으로 덮는다(③편).</p>
+
+<p><b>깨지는 장면 — 해질녘 긴 그림자.</b> 해가 낮게 걸리면 작은 물체도 그림자는 아주 길다. 물체가 멀어져 화면 공간 반지름이 기준보다 작아지는 순간, <b>그 물체가 만드는 긴 그림자가 통째로 사라진다.</b> 기준을 보는 대상은 그림자의 화면 크기가 아니라 <b>캐스터(물체)의 화면 공간 반지름</b>이기 때문이다.</p>
+
+<p><b>어떻게 쓰나.</b> 그림자가 사라지는 거리를 늘리려면 값을 <b>낮춘다.</b> 값을 올리면 더 일찍 버려서 싸지지만, 멀리 있는 물체의 그림자가 눈에 띄게 끊긴다. 품질 단계별로 다르게 두려면 단계 섹션에 적는다.</p>
+
+<pre><code>; 예 — BaseScalability.ini 의 ShadowQuality 3단계
+[ShadowQuality@3]
+r.Shadow.RadiusThreshold=0.01</code></pre>
+
+<p class="note">이 값은 <b>캐스터</b>에 걸린다. 그림자를 받는 바닥이나 벽에는 걸리지 않는다. 그림자 품질을 낮추면 이 값도 같이 올라가므로, "품질을 낮추니 그림자가 사라진다" 는 이 변수 하나로 설명될 수 있다.</p>
+
+<h2>8. 증상으로 원인 가르기</h2>
+
+<p>증상은 비슷해도 원인은 다르다. 아래 표의 <b>확인</b> 칸을 차례로 해 보면 어느 층인지 좁힐 수 있다.</p>
+
+<div class="tablewrap">
+<table class="wide">
+<thead><tr><th>증상</th><th>의심할 것</th><th>확인</th></tr></thead>
+<tbody>
+<tr><td>카메라 방향과 상관없이 <b>항상 같은 거리</b>에서 사라진다</td><td>거리 컬링</td><td><code>ShowFlag.DistanceCulledPrimitives 1</code> 또는 <code>r.ViewDistanceScale 10</code> 으로 멈추는지</td></tr>
+<tr><td><b>품질 옵션을 낮추면</b> 더 가까이서 사라진다</td><td><code>r.ViewDistanceScale</code> (시야 거리 품질)</td><td>품질 단계를 올려 거리가 늘어나는지</td></tr>
+<tr><td><b>Movable 로 바꾼 메시만</b> 안 사라진다 / <b>Static 만</b> 사라진다</td><td>Cull Distance Volume (Static 만 적용)</td><td>메시의 Mobility 와 <code>Current Max Draw Distance</code></td></tr>
+<tr><td>모퉁이를 돌거나 카메라를 돌릴 때 <b>한 박자 늦게</b> 나타난다</td><td>오클루전 지연</td><td><code>r.AllowOcclusionQueries 0</code>, <code>r.VisualizeOccludedPrimitives 1</code></td></tr>
+<tr><td><b>화면 가장자리</b>에서 사라진다</td><td>바운딩·프러스텀</td><td>표시 플래그 <code>Bounds</code></td></tr>
+<tr><td><b>그림자만</b> 사라진다</td><td><code>r.Shadow.RadiusThreshold</code></td><td>값을 낮추거나 그림자 품질을 올려 보기</td></tr>
+<tr><td><b>폴리지만</b> 사라진다</td><td>폴리지 인스턴스의 Cull Distance(시작·끝), <code>foliage.CullDistanceScale</code>, 풀은 <code>grass.CullDistanceScale</code></td><td>폴리지 타입의 거리 컬링 허용 여부 &mdash; <code>foliage.CullDistanceScale</code> 설명: "Controls the cull distance scale. Foliage must opt-in to cull distance scaling through the foliage type."</td></tr>
+<tr><td><b>여러 개가 한 덩어리로</b>, 격자 경계에서 사라진다</td><td>컬링이 아니라 레벨·월드 파티션 스트리밍</td><td>스트리밍 소스와 셀 경계 확인</td></tr>
+</tbody>
+</table>
+</div>
+
+<p class="note">마지막 줄이 중요하다. 컬링은 <b>물체 단위</b>로 버리지만, 월드 파티션의 스트리밍은 <b>셀 단위</b>로 내려간다. 일정한 격자 모양으로 여러 물체가 동시에 사라지면 컬링이 아니라 스트리밍을 먼저 본다.</p>
+
+<h2>9. 공식 문서</h2>
+
+<ul>
+<li><a href="https://dev.epicgames.com/documentation/unreal-engine/visibility-and-occlusion-culling-in-unreal-engine?lang=en-US">Visibility and Occlusion Culling in Unreal Engine</a> &mdash; 프러스텀·오클루전 컬링의 개요와 기본 프로젝트가 쓰는 방식.</li>
+<li><a href="https://dev.epicgames.com/documentation/en-us/unreal-engine/visibility-and-occlusion-culling-reference-in-unreal-engine">Visibility and Occlusion Culling Reference in Unreal Engine</a> &mdash; 관련 변수와 명령의 참조.</li>
+<li><a href="https://dev.epicgames.com/documentation/unreal-engine/cull-distance-volumes-in-unreal-engine?lang=en-US">Cull Distance Volumes in Unreal Engine</a> &mdash; Cull Distance Volume 의 설정과 권장 사용법.</li>
+<li><a href="https://dev.epicgames.com/documentation/unreal-engine/volume-actors-in-unreal-engine">Volume Actors in Unreal Engine</a> &mdash; 볼륨 액터의 일반 설명. Cull Distance Volume 의 크기 설명이 들어 있다.</li>
+</ul>
+
+<div class="nextprev">
+<a href="opt-lod.html">&larr; ① LOD</a>
+<a href="opt-scalability-config.html">③ 품질 단계와 ini 순서 &rarr;</a>
+</div>
+
+</article>
+
+<footer class="site-foot">
+<p>이 편은 화면에서 무엇을 버릴지 고르는 규칙을 다뤘다. 메시 자체를 줄이는 LOD 는 ①편, 품질 단계와 ini 적용 순서는 ③편에 있다.</p>
+</footer>
+
+</div>
+
+<script>
+/* 그림 1 — 거리 컬링. 3절의 공식을 그대로 옮겼다.
+   Current = (Desired>0 && CDV>0) ? min(Desired,CDV) : (Desired>0 ? Desired : CDV)
+   판정 거리 = Current × r.ViewDistanceScale, 0 이면 무제한. */
+function initCullField(){
+  if (!window.Viz) return;
+  var btnPlay = document.getElementById('cfPlay');
+  var btnReset = document.getElementById('cfReset');
+  var out = document.getElementById('cfOut');
+  var verdict = document.getElementById('cfVerdict');
+  if (!btnPlay || !btnReset || !out || !verdict) return;
+
+  var WORLD = 20000;      // cm, 필드 폭 200 m
+  var CAM_SPEED = 600;    // cm/s
+  var GO = WORLD / CAM_SPEED;
+  var PERIOD = GO * 2;
+  var OBJECTS = [
+    { x: -8800, y: -1900, s: 80 },
+    { x: -7600, y:  1600, s: 300 },
+    { x: -6400, y:  -600, s: 80 },
+    { x: -5200, y:  2300, s: 1200 },
+    { x: -4300, y: -2300, s: 80 },
+    { x: -3000, y:   700, s: 300 },
+    { x: -2400, y: -1400, s: 80 },
+    { x: -1000, y:  1900, s: 1200 },
+    { x:  -300, y:  -900, s: 300, focus: true },
+    { x:   900, y:  2400, s: 80 },
+    { x:  2000, y: -2000, s: 300 },
+    { x:  3300, y:  1100, s: 80 },
+    { x:  4500, y: -1500, s: 1200 },
+    { x:  5900, y:   600, s: 80 },
+    { x:  7100, y:  2100, s: 300 },
+    { x:  8800, y: -1100, s: 80 }
+  ];
+  var params = {
+    small: 2000, mid: 5000, large: 0,
+    viewScale: 1, desired: 0,
+    statik: true, fade: false, fadeTime: 0.25
+  };
+
+  var n = OBJECTS.length;
+  var alpha = [], target = [], fadeFrom = [], fadeStart = [];
+  var rings = [];
+  var lastT = 0;
+  var first = true;
+  var focusIndex = 0;
+  var i;
+
+  for (i = 0; i < n; i++){
+    alpha.push(1); target.push(1); fadeFrom.push(1); fadeStart.push(0);
+    if (OBJECTS[i].focus) focusIndex = i;
+  }
+
+  function cdvFor(size){
+    if (size === 80) return params.small;
+    if (size === 300) return params.mid;
+    return params.large;
+  }
+  function cdvForObject(o){
+    // 강조 물체만 Mobility = Static 체크의 영향을 받는다
+    return (o.focus && !params.statik) ? 0 : cdvFor(o.s);
+  }
+  function currentFor(o){
+    var d = o.focus ? params.desired : 0;
+    var c = cdvForObject(o);
+    if (d > 0 && c > 0) return Math.min(d, c);
+    if (d > 0) return d;
+    return c;
+  }
+  function judgeFor(o){
+    var cur = currentFor(o);
+    return cur > 0 ? cur * params.viewScale : 0;
+  }
+  function camX(t){
+    var ph = t % PERIOD;
+    if (ph < 0) ph += PERIOD;
+    var s = ph < GO ? ph / GO : 2 - ph / GO;
+    return -WORLD / 2 + WORLD * s;
+  }
+  function distAt(o, t){
+    var dx = o.x - camX(t);
+    return Math.sqrt(dx * dx + o.y * o.y);
+  }
+  function isCulled(o, t){
+    var j = judgeFor(o);
+    return j > 0 && distAt(o, t) > j;
+  }
+
+  function stepState(t, force){
+    var moved = (t !== lastT) || !!force;
+    var j, o, tgt, dur, k;
+    for (j = 0; j < n; j++){
+      o = OBJECTS[j];
+      tgt = isCulled(o, t) ? 0 : 1;
+      if (params.fade && moved){
+        if (tgt !== target[j]){
+          fadeFrom[j] = alpha[j];
+          fadeStart[j] = t;
+          target[j] = tgt;
+        }
+        dur = Math.max(0.05, params.fadeTime);
+        k = (t - fadeStart[j]) / dur;
+        if (k < 0) k = 0;
+        if (k > 1) k = 1;
+        alpha[j] = fadeFrom[j] + (target[j] - fadeFrom[j]) * k;
+      } else {
+        if (target[j] === 1 && tgt === 0 && !params.fade && !first){
+          rings.push({ x: o.x, y: o.y, until: t + 0.3 });
+        }
+        target[j] = tgt;
+        alpha[j] = tgt;
+        fadeFrom[j] = tgt;
+        fadeStart[j] = t;
+      }
+    }
+    var keep = [];
+    for (j = 0; j < rings.length; j++){
+      if (rings[j].until > t) keep.push(rings[j]);
+    }
+    rings = keep;
+    lastT = t;
+    first = false;
+  }
+
+  function resetState(){
+    rings = [];
+    for (var j = 0; j < n; j++){
+      var tgt = isCulled(OBJECTS[j], 0) ? 0 : 1;
+      alpha[j] = tgt; target[j] = tgt; fadeFrom[j] = tgt; fadeStart[j] = 0;
+    }
+    lastT = 0;
+    first = false;
+  }
+
+  var v = Viz.view('cvCull', function(w){ return w < 520 ? 250 : 280; }, function(vv){
+    var ctx = vv.ctx, w = vv.w, h = vv.h, c = vv.c;
+    if (!(w > 0) || !(h > 0)) return;
+
+    var padX = w < 520 ? 10 : 16;
+    var topY = 38;
+    var scale = (w - padX * 2) / WORLD;
+    if (!(scale > 0)) return;
+    var cy = topY + (h - topY - 8) / 2;
+    var camPx = padX + (camX(vv.t) + WORLD / 2) * scale;
+
+    function X(x){ return padX + (x + WORLD / 2) * scale; }
+    function Y(y){ return cy + y * scale; }
+
+    // 필드
+    ctx.fillStyle = c.sf2;
+    Viz.roundRect(ctx, padX, topY, w - padX * 2, h - topY - 8, 8);
+    ctx.fill();
+    ctx.strokeStyle = c.line; ctx.lineWidth = 1;
+    Viz.roundRect(ctx, padX, topY, w - padX * 2, h - topY - 8, 8);
+    ctx.stroke();
+
+    // 길
+    ctx.strokeStyle = c.line; ctx.lineWidth = 1; ctx.setLineDash([10, 10]);
+    ctx.beginPath(); ctx.moveTo(padX + 2, cy); ctx.lineTo(w - padX - 2, cy); ctx.stroke();
+    ctx.setLineDash([]);
+
+    // 필드 밖으로 그림이 넘치지 않게 자른다
+    ctx.save();
+    Viz.roundRect(ctx, padX, topY, w - padX * 2, h - topY - 8, 8);
+    ctx.clip();
+
+    // 판정 거리 원
+    var kinds = [
+      { v: params.small, label: '작음' },
+      { v: params.mid, label: '중간' },
+      { v: params.large, label: '큼' }
+    ];
+    var s;
+    for (s = 0; s < kinds.length; s++){
+      var jd = kinds[s].v > 0 ? kinds[s].v * params.viewScale : 0;
+      if (!(jd > 0)) continue;
+      var rad = jd * scale;
+      if (rad < 2) continue;
+      ctx.strokeStyle = c.accent; ctx.globalAlpha = 0.45; ctx.lineWidth = 1;
+      ctx.setLineDash([5, 5]);
+      ctx.beginPath(); ctx.arc(camPx, cy, rad, 0, Math.PI * 2); ctx.stroke();
+      ctx.setLineDash([]); ctx.globalAlpha = 1;
+    }
+
+    // 원 위의 짧은 라벨 (값은 위쪽 범례에 있다)
+    for (s = 0; s < kinds.length; s++){
+      var jl = kinds[s].v > 0 ? kinds[s].v * params.viewScale : 0;
+      if (!(jl > 0)) continue;
+      var rl = jl * scale;
+      if (rl < 18) continue;
+      var lx = 0, ly = 0, al = '', ok = true;
+      if (cy - rl - 10 > topY + 8){
+        lx = camPx; ly = cy - rl - 10; al = 'center';
+      } else if (cy + rl + 10 < h - 10){
+        lx = camPx; ly = cy + rl + 10; al = 'center';
+      } else if (camPx + rl + 4 < w - padX - 24){
+        lx = camPx + rl + 4; ly = cy; al = 'left';
+      } else if (camPx - rl - 4 > padX + 24){
+        lx = camPx - rl - 4; ly = cy; al = 'right';
+      } else {
+        ok = false;
+      }
+      if (!ok) continue;
+      if (al === 'center'){
+        if (lx < padX + 16) lx = padX + 16;
+        if (lx > w - padX - 16) lx = w - padX - 16;
+      }
+      Viz.text(ctx, kinds[s].label, lx, ly, c.accent, 9, al);
+    }
+
+    // 물체
+    for (i = 0; i < n; i++){
+      var o = OBJECTS[i];
+      var px = X(o.x), py = Y(o.y);
+      var dr = o.s === 80 ? (w < 520 ? 3.5 : 4.5)
+             : (o.s === 300 ? (w < 520 ? 5 : 6.5) : (w < 520 ? 8 : 10));
+      var a = alpha[i];
+      if (a < 0.995){
+        ctx.globalAlpha = 0.5; ctx.strokeStyle = c.dim; ctx.lineWidth = 1;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath(); ctx.arc(px, py, dr + 2.5, 0, Math.PI * 2); ctx.stroke();
+        ctx.setLineDash([]); ctx.globalAlpha = 1;
+      }
+      if (a > 0.005){
+        ctx.globalAlpha = Math.min(1, a);
+        ctx.fillStyle = c.accent;
+        ctx.beginPath(); ctx.arc(px, py, dr, 0, Math.PI * 2); ctx.fill();
+        if (o.focus){
+          ctx.strokeStyle = c.warn; ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.arc(px, py, dr + 3, 0, Math.PI * 2); ctx.stroke();
+        }
+        ctx.globalAlpha = 1;
+      }
+      if (o.focus){
+        Viz.text(ctx, '이 메시', px, py - dr - 10, a > 0.5 ? c.warn : c.dim, 9, 'center');
+      }
+    }
+
+    // 툭 고리
+    for (i = 0; i < rings.length; i++){
+      var rg = rings[i];
+      var kk = 1 - (rg.until - vv.t) / 0.3;
+      if (kk < 0) kk = 0;
+      if (kk > 1) kk = 1;
+      ctx.globalAlpha = 1 - kk;
+      ctx.strokeStyle = c.warn; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(X(rg.x), Y(rg.y), 6 + kk * 10, 0, Math.PI * 2); ctx.stroke();
+      ctx.globalAlpha = 1;
+      if (kk < 0.7) Viz.text(ctx, '툭', X(rg.x), Y(rg.y) - 16 - kk * 6, c.warn, 9, 'center');
+    }
+
+    // 카메라
+    ctx.strokeStyle = c.accent; ctx.globalAlpha = 0.6; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(camPx, cy, 9, 0, Math.PI * 2); ctx.stroke();
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = c.accent;
+    ctx.beginPath(); ctx.arc(camPx, cy, 4.5, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+
+    var camLabelX = camPx < 24 ? 24 : (camPx > w - 24 ? w - 24 : camPx);
+    Viz.text(ctx, '카메라', camLabelX, cy - 16, c.accent, 9, 'center');
+
+    // 위쪽 띠와 범례 (원이 제목 영역을 덮지 않게 마지막에 그린다)
+    ctx.fillStyle = c.sf;
+    ctx.fillRect(0, 0, w, topY);
+    var leg = [];
+    for (s = 0; s < kinds.length; s++){
+      var jj = kinds[s].v > 0 ? kinds[s].v * params.viewScale : 0;
+      leg.push(kinds[s].label + ' ' + (jj > 0 ? (jj / 100).toFixed(0) + ' m' : '무제한'));
+    }
+    Viz.text(ctx, '위에서 본 필드 · 폭 200 m', padX, 12, c.dim, 9);
+    Viz.text(ctx, '판정 거리 — ' + leg.join(' · '), padX, 27, c.dim, 9);
+  });
+  if (!v) return;
+
+  function fmtM(cm){
+    return cm > 0 ? (cm / 100).toFixed(1) + ' m' : '무제한';
+  }
+  function cell(k, val, tone){
+    return '<div class="cell"><span class="k">' + k + '</span>' +
+           '<span class="v" style="color:var(--' + tone + ')">' + val + '</span></div>';
+  }
+
+  var lastKey = '';
+  function update(){
+    if (!(v.w > 0) || !(v.h > 0)) return;
+    var o = OBJECTS[focusIndex];
+    var cdvRaw = cdvFor(o.s);
+    var cdv = cdvForObject(o);
+    var cur = currentFor(o);
+    var judge = judgeFor(o);
+    var d = distAt(o, v.t);
+    var shown = 0;
+    var j;
+    for (j = 0; j < n; j++) if (target[j] === 1) shown++;
+
+    var a = alpha[focusIndex];
+    var st, tone;
+    if (!params.fade){
+      st = target[focusIndex] === 1 ? '보임' : '컬링됨';
+      tone = target[focusIndex] === 1 ? 'accent' : 'warn';
+    } else if (a > 0.99){
+      st = '보임'; tone = 'accent';
+    } else if (a < 0.01){
+      st = '컬링됨'; tone = 'warn';
+    } else {
+      st = '페이드 중 (' + Math.round(a * 100) + ' %)'; tone = 'warn';
+    }
+
+    var cdvText = params.statik ? fmtM(cdvRaw) : '0 (Mobility ≠ Static)';
+    var judgeText = judge > 0
+      ? fmtM(cur) + ' × ' + params.viewScale.toFixed(2) + ' = ' + fmtM(judge)
+      : '무제한';
+
+    var html =
+      cell('Desired', params.desired > 0 ? fmtM(params.desired) : '0 (없음)', 'text') +
+      cell('CDV 값', cdvText, 'text') +
+      cell('Current Max Draw Distance', cur > 0 ? fmtM(cur) : '무제한', 'accent') +
+      cell('× r.ViewDistanceScale = 판정 거리', judgeText, 'accent') +
+      cell('지금 거리', fmtM(d), 'text') +
+      cell('상태', st, tone) +
+      cell('보이는 물체', shown + ' / ' + n, 'text');
+
+    var msg, cls = 'verdict';
+    if (!params.statik){
+      cls = 'verdict bad';
+      msg = 'Mobility 가 Static 이 아니라 이 메시는 Cull Distance Volume 값을 쓰지 않는다(CDV 0). 다른 물체는 Static 이라고 두었다.';
+    } else if (params.desired > 0 && cdvRaw > 0 && params.desired > cdvRaw){
+      msg = 'Desired ' + fmtM(params.desired) + ' 보다 CDV ' + fmtM(cdvRaw) +
+            ' 가 작아 min 규칙에 따라 ' + fmtM(cdvRaw) + ' 가 쓰인다.';
+    } else if (cur === 0){
+      cls = 'verdict ok';
+      msg = 'Current 가 0 이라 이 메시는 거리 컬링을 하지 않는다(무제한).';
+    } else {
+      msg = '이 메시의 판정 거리는 ' + fmtM(judge) + '. 지금 ' + fmtM(d) + ' 거리에 있어 ' +
+            (target[focusIndex] === 1 ? '그리는 중' : '컬링됨') + '.';
+    }
+
+    var key = html + '|' + msg;
+    if (key !== lastKey){
+      out.innerHTML = html;
+      verdict.className = cls;
+      verdict.textContent = msg;
+      lastKey = key;
+    }
+  }
+
+  function syncAll(){
+    stepState(v.t, true);
+    update();
+    v.render();
+  }
+  function bindRange(id, outId, apply, fmt){
+    var el = document.getElementById(id);
+    var oEl = document.getElementById(outId);
+    if (!el || !oEl) return;
+    function sync(){
+      var val = parseFloat(el.value);
+      apply(val);
+      oEl.textContent = fmt(val);
+      syncAll();
+    }
+    el.addEventListener('input', sync);
+    apply(parseFloat(el.value));
+    oEl.textContent = fmt(parseFloat(el.value));
+  }
+
+  bindRange('cfSmall', 'cfSmallOut', function(x){ params.small = x; },
+    function(x){ return x > 0 ? x + ' cm' : '무제한'; });
+  bindRange('cfMid', 'cfMidOut', function(x){ params.mid = x; },
+    function(x){ return x > 0 ? x + ' cm' : '무제한'; });
+  bindRange('cfLarge', 'cfLargeOut', function(x){ params.large = x; },
+    function(x){ return x > 0 ? x + ' cm' : '무제한'; });
+  bindRange('cfScale', 'cfScaleOut', function(x){ params.viewScale = x; },
+    function(x){ return x.toFixed(2); });
+  bindRange('cfDesired', 'cfDesiredOut', function(x){ params.desired = x; },
+    function(x){ return x > 0 ? x + ' cm' : '0 (없음)'; });
+  bindRange('cfFadeTime', 'cfFadeTimeOut', function(x){ params.fadeTime = x; },
+    function(x){ return x.toFixed(2) + ' 초'; });
+
+  var chkStatic = document.getElementById('cfStatic');
+  var chkFade = document.getElementById('cfFade');
+  if (chkStatic){
+    chkStatic.addEventListener('change', function(){
+      params.statik = chkStatic.checked;
+      syncAll();
+    });
+    params.statik = chkStatic.checked;
+  }
+  if (chkFade){
+    chkFade.addEventListener('change', function(){
+      params.fade = chkFade.checked;
+      syncAll();
+    });
+    params.fade = chkFade.checked;
+  }
+
+  var reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  var loop = Viz.animate(v, function(vv){
+    stepState(vv.t);
+    update();
+  }, { paused: reduce });
+
+  function syncBtn(){
+    var on = !!(loop && loop.playing());
+    btnPlay.textContent = on ? '일시정지' : '재생';
+    btnPlay.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+  btnPlay.addEventListener('click', function(){
+    if (!loop) return;
+    if (loop.playing()) loop.pause(); else loop.play();
+    syncBtn();
+  });
+  btnReset.addEventListener('click', function(){
+    v.t = 0;
+    resetState();
+    update();
+    v.render();
+  });
+
+  stepState(0, true);
+  update();
+  v.render();
+  syncBtn();
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initCullField);
+else initCullField();
+</script>
+
+<script>
+/* 그림 2 — 오클루전 지연. 실제 가시성은 지금 프레임에서 계산하고,
+   그리기 판단은 N 프레임 전의 가시성 결과를 쓴다. N = 1, extra frame 이면 2. */
+function initOcclusion(){
+  if (!window.Viz) return;
+  var btnPlay = document.getElementById('ocPlay');
+  var btnReset = document.getElementById('ocReset');
+  var out = document.getElementById('ocOut');
+  var verdict = document.getElementById('ocVerdict');
+  var chkQueries = document.getElementById('ocQueries');
+  var chkExtra = document.getElementById('ocExtra');
+  var spd = document.getElementById('ocSpeed');
+  var spdOut = document.getElementById('ocSpeedOut');
+  if (!btnPlay || !btnReset || !out || !verdict || !chkQueries || !chkExtra || !spd || !spdOut) return;
+
+  var FRAME = 0.25;   // 초. 1 프레임 = 0.25초 슬로 모션
+  var params = { queries: true, extra: false, speed: 4 };
+
+  function geom(w, h){
+    return {
+      camX: w * 0.30,
+      top: h * 0.16,
+      bottom: h * 0.88,
+      wall: { x0: w * 0.40, y0: h * 0.24, x1: w * 0.445, y1: h * 0.55 },
+      bld:  { x0: w * 0.58, y0: h * 0.58, x1: w * 0.76, y1: h * 0.72 }
+    };
+  }
+  function oneWayFrames(){
+    return Math.max(6, Math.round(72 / params.speed));
+  }
+  function camYAt(f, h){
+    var n = oneWayFrames();
+    var ph = f % (2 * n);
+    if (ph < 0) ph += 2 * n;
+    var p = ph <= n ? ph / n : (2 * n - ph) / n;
+    return h * (0.16 + p * 0.72);
+  }
+  /* 선분과 사각형이 만나는가 (Liang-Barsky) */
+  function segHitsRect(cx, cy, tx, ty, r){
+    var dx = tx - cx, dy = ty - cy;
+    var t0 = 0, t1 = 1;
+    var p = [-dx, dx, -dy, dy];
+    var q = [cx - r.x0, r.x1 - cx, cy - r.y0, r.y1 - cy];
+    for (var i = 0; i < 4; i++){
+      if (Math.abs(p[i]) < 1e-9){
+        if (q[i] < 0) return false;
+      } else {
+        var u = q[i] / p[i];
+        if (p[i] < 0){
+          if (u > t1) return false;
+          if (u > t0) t0 = u;
+        } else {
+          if (u < t0) return false;
+          if (u < t1) t1 = u;
+        }
+      }
+    }
+    return true;
+  }
+  function sceneAt(f, w, h){
+    var g = geom(w, h);
+    var cy = camYAt(f, h);
+    var bx = (g.bld.x0 + g.bld.x1) / 2;
+    var by = (g.bld.y0 + g.bld.y1) / 2;
+    var blocked = segHitsRect(g.camX, cy, bx, by, g.wall);
+    return { g: g, camY: cy, visible: !blocked };
+  }
+  function frameAt(t){
+    return Math.floor(t / FRAME);
+  }
+  function delayFrames(){
+    if (!params.queries) return 0;
+    return params.extra ? 2 : 1;
+  }
+  function drawnAt(f, w, h){
+    if (!params.queries) return true;
+    var past = Math.max(0, f - delayFrames());
+    return sceneAt(past, w, h).visible;
+  }
+
+  var v = Viz.view('cvOcc', function(w){ return w < 520 ? 270 : 300; }, function(vv){
+    var ctx = vv.ctx, w = vv.w, h = vv.h, c = vv.c;
+    if (!(w > 0) || !(h > 0)) return;
+
+    var f = frameAt(vv.t);
+    var now = sceneAt(f, w, h);
+    var g = now.g;
+    var drawn = drawnAt(f, w, h);
+
+    // 배경
+    ctx.fillStyle = c.sf2;
+    Viz.roundRect(ctx, 8, 30, w - 16, h - 38, 8);
+    ctx.fill();
+    ctx.strokeStyle = c.line; ctx.lineWidth = 1;
+    Viz.roundRect(ctx, 8, 30, w - 16, h - 38, 8);
+    ctx.stroke();
+
+    // 제목과 프레임
+    Viz.text(ctx, '위에서 본 장면 · 1 프레임 = 0.25초', 10, 12, c.dim, 9);
+    Viz.text(ctx, '프레임 ' + f, w - 10, 12, c.text, 10, 'right');
+
+    // 카메라 경로
+    ctx.strokeStyle = c.line; ctx.lineWidth = 1; ctx.setLineDash([4, 6]);
+    ctx.beginPath(); ctx.moveTo(g.camX, g.top - 6); ctx.lineTo(g.camX, g.bottom + 6); ctx.stroke();
+    ctx.setLineDash([]);
+
+    // 벽
+    ctx.fillStyle = c.text; ctx.globalAlpha = 0.25;
+    ctx.fillRect(g.wall.x0, g.wall.y0, g.wall.x1 - g.wall.x0, g.wall.y1 - g.wall.y0);
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = c.dim; ctx.lineWidth = 1.5;
+    ctx.strokeRect(g.wall.x0, g.wall.y0, g.wall.x1 - g.wall.x0, g.wall.y1 - g.wall.y0);
+    Viz.text(ctx, '벽', (g.wall.x0 + g.wall.x1) / 2, g.wall.y0 - 8, c.dim, 9, 'center');
+
+    // 시선
+    var bx = (g.bld.x0 + g.bld.x1) / 2;
+    var by = (g.bld.y0 + g.bld.y1) / 2;
+    ctx.strokeStyle = now.visible ? c.accent : c.warn;
+    ctx.globalAlpha = 0.55; ctx.lineWidth = 1; ctx.setLineDash([3, 4]);
+    ctx.beginPath(); ctx.moveTo(g.camX, now.camY); ctx.lineTo(bx, by); ctx.stroke();
+    ctx.setLineDash([]); ctx.globalAlpha = 1;
+
+    // 건물
+    var bw = g.bld.x1 - g.bld.x0;
+    var bh = g.bld.y1 - g.bld.y0;
+    if (drawn){
+      ctx.fillStyle = c.accent; ctx.globalAlpha = 0.22;
+      ctx.fillRect(g.bld.x0, g.bld.y0, bw, bh);
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = c.accent; ctx.lineWidth = 2;
+      ctx.strokeRect(g.bld.x0, g.bld.y0, bw, bh);
+      Viz.text(ctx, '건물', bx, by, c.accent, 10, 'center');
+    } else if (now.visible){
+      ctx.strokeStyle = c.warn; ctx.lineWidth = 1.5; ctx.setLineDash([5, 4]);
+      ctx.strokeRect(g.bld.x0, g.bld.y0, bw, bh);
+      ctx.setLineDash([]);
+      Viz.text(ctx, '아직 안 그림 (쿼리 결과 대기)', bx, by, c.warn, 9, 'center');
+    } else {
+      ctx.strokeStyle = c.dim; ctx.lineWidth = 1; ctx.setLineDash([3, 4]);
+      ctx.strokeRect(g.bld.x0, g.bld.y0, bw, bh);
+      ctx.setLineDash([]);
+      Viz.text(ctx, '건물 · 가려져 안 그림', bx, by, c.dim, 9, 'center');
+    }
+
+    // 카메라
+    ctx.fillStyle = c.accent;
+    ctx.beginPath(); ctx.arc(g.camX, now.camY, 4.5, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = c.accent; ctx.globalAlpha = 0.5; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(g.camX, now.camY, 9, 0, Math.PI * 2); ctx.stroke();
+    ctx.globalAlpha = 1;
+    Viz.text(ctx, '카메라', g.camX, now.camY - 14, c.accent, 9, 'center');
+  });
+  if (!v) return;
+
+  function cell(k, val, tone){
+    return '<div class="cell"><span class="k">' + k + '</span>' +
+           '<span class="v" style="color:var(--' + tone + ')">' + val + '</span></div>';
+  }
+
+  var lastKey = '';
+  function update(){
+    if (!(v.w > 0) || !(v.h > 0)) return;
+    var f = frameAt(v.t);
+    var now = sceneAt(f, v.w, v.h);
+    var drawn = drawnAt(f, v.w, v.h);
+    var shown = drawn ? 1 : 0;
+    var delay = delayFrames();
+    var pct = params.queries ? (delay * 72 / oneWayFrames()) : 0;
+
+    var html =
+      cell('프레임', String(f), 'text') +
+      cell('실제로 보이나', now.visible ? '보임' : '가려짐', now.visible ? 'accent' : 'text') +
+      cell('그리나', drawn ? '그림' : '안 그림', drawn ? 'accent' : 'warn') +
+      cell('그린 물체 수', shown + ' / 1', shown ? 'accent' : 'text') +
+      cell('쿼리 지연', params.queries ? delay + ' 프레임' : '없음 (항상 그림)', params.queries ? 'text' : 'warn') +
+      cell('늦게 나타나는 거리', params.queries ? pct.toFixed(1) + ' % (화면 높이)' : '0 %', 'text');
+
+    var msg, cls = 'verdict';
+    if (!params.queries){
+      cls = 'verdict bad';
+      msg = '오클루전 쿼리를 껐다. 가려져 있어도 항상 그리므로 늦게 나타나는 일은 없지만, 그린 물체 수가 1 / 1 로 늘어난다.';
+    } else if (now.visible && !drawn){
+      cls = 'verdict bad';
+      msg = '건물이 실제로는 보이는데 쿼리 결과가 아직 도착하지 않아 안 그리고 있다. ' + delay + ' 프레임만큼 늦게 나타난다.';
+    } else if (!now.visible && drawn){
+      msg = '이미 가려졌는데 이전 프레임의 결과로 아직 그리고 있다. 이 방향의 지연은 눈에 덜 띈다.';
+    } else if (now.visible && drawn){
+      cls = 'verdict ok';
+      msg = '쿼리 결과가 도착해 건물을 그리고 있다.';
+    } else {
+      msg = '가려져 있고 쿼리 결과도 가려짐이라 안 그린다.';
+    }
+
+    var key = html + '|' + msg;
+    if (key !== lastKey){
+      out.innerHTML = html;
+      verdict.className = cls;
+      verdict.textContent = msg;
+      lastKey = key;
+    }
+  }
+
+  function refresh(){
+    update();
+    v.render();
+  }
+  chkQueries.addEventListener('change', function(){
+    params.queries = chkQueries.checked;
+    refresh();
+  });
+  chkExtra.addEventListener('change', function(){
+    params.extra = chkExtra.checked;
+    refresh();
+  });
+  spd.addEventListener('input', function(){
+    params.speed = parseFloat(spd.value);
+    spdOut.textContent = params.speed.toFixed(0) + ' %/프레임';
+    refresh();
+  });
+  params.queries = chkQueries.checked;
+  params.extra = chkExtra.checked;
+  params.speed = parseFloat(spd.value);
+  spdOut.textContent = params.speed.toFixed(0) + ' %/프레임';
+
+  var reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  var loop = Viz.animate(v, function(){ update(); }, { paused: reduce });
+
+  function syncBtn(){
+    var on = !!(loop && loop.playing());
+    btnPlay.textContent = on ? '일시정지' : '재생';
+    btnPlay.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+  btnPlay.addEventListener('click', function(){
+    if (!loop) return;
+    if (loop.playing()) loop.pause(); else loop.play();
+    syncBtn();
+  });
+  btnReset.addEventListener('click', function(){
+    v.t = 0;
+    refresh();
+  });
+
+  update();
+  v.render();
+  syncBtn();
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initOcclusion);
+else initOcclusion();
+</script>
+
+</body>
+</html>
