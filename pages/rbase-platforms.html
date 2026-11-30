@@ -1,0 +1,608 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>렌더링 기초 ④ 플랫폼과 기능 등급 — 그래픽 API, RHI, Shader Model, ES3.1</title>
+<meta name="note-title" content="렌더링 기초 ④ 플랫폼과 기능 등급 — 그래픽 API, RHI, Shader Model, ES3.1">
+<meta name="note-summary" content="같은 프로젝트가 PC 에서는 Nanite·Lumen 으로, 폰에서는 모바일 렌더러로 그려지는 이유. 그래픽 API·RHI·기능 등급·셰이더 플랫폼이 무엇이고, 기기가 실행될 때 어느 길을 고르는지.">
+<meta name="note-tags" content="Rendering, Basics, RHI, Platform, Mobile, Vulkan, Metal">
+<meta name="note-order" content="4">
+<meta name="note-category" content="렌더링 기초">
+<link rel="stylesheet" href="../assets/style.css?v=440c6c87">
+<script src="../assets/viz.js?v=1f25acfe"></script>
+<style>
+.tablewrap{overflow-x:auto;margin:0 0 16px}
+.tablewrap table{margin:0}
+.tablewrap table.wide{min-width:560px}
+.tablewrap th{white-space:nowrap}
+.yn{font-family:ui-monospace,Consolas,monospace;font-size:.85rem}
+.yn.dep{color:var(--warn);font-weight:600}
+.yn.ok{color:var(--accent)}
+.stage canvas{touch-action:none}
+#pfCtl label{display:block;width:100%;line-height:1.6;margin-bottom:3px}
+#pfCtl label input{margin-right:6px}
+code{overflow-wrap:anywhere}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<p><a class="back" href="../index.html">&larr; 목차</a></p>
+
+<header class="site-head">
+<h1>렌더링 기초 ④ 플랫폼과 기능 등급 — 그래픽 API, RHI, Shader Model, ES3.1</h1>
+<p>같은 프로젝트가 PC 에서는 Nanite·Lumen 으로, 폰에서는 모바일 렌더러로 그려지는 이유. 그래픽 API·RHI·기능 등급·셰이더 플랫폼이 무엇이고, 기기가 실행될 때 어느 길을 고르는지.</p>
+</header>
+
+<p class="note">시리즈: ① <a href="rbase-frame.html">한 프레임이 그려지는 길</a> · ② <a href="rbase-forward-deferred.html">Forward 와 Deferred</a> · ③ <a href="rbase-mobile-gpu.html">모바일 GPU</a> · ④ <b>플랫폼과 기능 등급</b></p>
+
+<article>
+
+<h2>1. 같은 장면이 폰에서 완전히 다르게 나온다</h2>
+
+<p>PC 에서 Lumen 으로 예쁘게 나오던 장면을 Android 폰에 넣었더니 <b>완전히 다른 조명</b>으로 나온다. 간접광·그림자·반사가 PC 와 다르게 나온다. 프로젝트를 잘못 만든 것도, 기기가 고장 난 것도 아니다. <b>폰에서는 다른 렌더러가 그렸기 때문</b>이다.</p>
+
+<p>엔진에는 렌더러가 하나가 아니다. 데스크톱 렌더러(Nanite·Lumen 같은 기능을 쓸 수 있는 렌더러)와 모바일 렌더러(타일 기반 GPU 에 맞춘 렌더러, UE 5.8 기본은 Deferred — <a href="rbase-forward-deferred.html">②편</a>)가 따로 있고, 기기는 실행할 때 둘 중 하나를 고른다. 이 편은 그 선택이 <b>어느 층에서 정해지는지</b>를 본다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>절</th><th>무엇을 보나</th><th>어디에 쓰나</th></tr></thead>
+<tbody>
+<tr><td>2</td><td>네 층 &mdash; 그래픽 API · RHI · 기능 등급 · 셰이더 플랫폼</td><td>용어 정리</td></tr>
+<tr><td>3</td><td>셰이더 플랫폼별 지원표 &mdash; Nanite · Lumen</td><td>기능이 되나 확인</td></tr>
+<tr><td>4</td><td>프로젝트 설정 &mdash; 어떤 셰이더 플랫폼을 쿡할지</td><td>패키징</td></tr>
+<tr><td>5</td><td>기기가 실행될 때 길을 고르는 순서</td><td>로그 확인</td></tr>
+<tr><td>6&ndash;7</td><td>Android 의 Vulkan 게이트, 고사양 모바일의 데스크톱 렌더러</td><td>기기별 주의</td></tr>
+<tr><td>8&ndash;9</td><td>깨지는 장면, 확인하는 법</td><td>문제 추적</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>2. 네 층 &mdash; 그래픽 API, RHI, 기능 등급, 셰이더 플랫폼</h2>
+
+<p>이름이 비슷하게 들리는 네 가지가 있다. <b>층이 다르고, 정하는 것도 다르다.</b></p>
+
+<div class="tablewrap">
+<table class="wide">
+<thead><tr><th>층</th><th>무엇</th><th>예</th></tr></thead>
+<tbody>
+<tr><td><b>그래픽 API</b></td><td>GPU 와 대화하는 규격(운영체제·제조사 제공)</td><td><code>DirectX 12</code>, <code>Vulkan</code>, <code>OpenGL ES</code>, <code>Metal</code></td></tr>
+<tr><td><b>RHI</b></td><td>엔진이 그래픽 API 위에 씌운 공통 계층. 렌더러 코드는 RHI 만 부른다</td><td><code>D3D12RHI</code>, <code>VulkanRHI</code>, <code>OpenGLDrv</code>, <code>MetalRHI</code></td></tr>
+<tr><td><b>기능 등급</b><br><span class="small"><code>ERHIFeatureLevel</code></span></td><td>엔진이 기대하는 GPU 기능 묶음. <b>어느 렌더러를 쓸지 정한다</b></td><td><code>ES3_1</code> = 모바일 렌더러, <code>SM5</code>·<code>SM6</code> = 데스크톱 렌더러</td></tr>
+<tr><td><b>셰이더 플랫폼</b><br><span class="small"><code>EShaderPlatform</code></span></td><td>API + 기능 등급 + 플랫폼 조합. 셰이더가 이 단위로 따로 컴파일된다</td><td><code>SP_PCD3D_SM6</code>, <code>SP_VULKAN_ES3_1_ANDROID</code>, <code>SP_METAL_SM6_IOS</code> &hellip;</td></tr>
+</tbody>
+</table>
+</div>
+
+<blockquote><b>모바일이냐 PC 냐가 아니라 기능 등급이 <code>ES3_1</code> 이냐 <code>SM5</code>/<code>SM6</code> 이냐가 모바일 렌더러와 데스크톱 렌더러를 가른다.</b></blockquote>
+
+<p>위에서 아래로 내려가며 정해진다. 기기와 OS 가 그래픽 API 를 고르고, 엔진이 그 위에 RHI 를 올리고, 그 RHI 가 낼 수 있는 기능을 기능 등급으로 묶고, 마지막으로 <b>API + 등급 + 플랫폼</b> 조합마다 셰이더를 따로 컴파일한다. 그래서 같은 머티리얼이라도 Windows 용 셰이더와 Android 용 셰이더가 <b>다른 파일</b>이다.</p>
+
+<p class="note">기능 등급은 <code>RHIFeatureLevel.h</code> 의 <code>ERHIFeatureLevel</code> 에 있다. UE 5.8 에는 <b><code>ES3_1</code>, <code>SM5</code>, <code>SM6</code></b> 세 등급만 남아 있다(<code>ES2</code>·<code>SM4</code> 는 제거됨). <code>ES3_1</code> 은 이름 그대로 OpenGL ES 3.1 의 핵심 기능을 기준으로 잡은 등급이고, Metal·Vulkan 의 모바일 경로도 이 등급을 쓴다.</p>
+
+<h2>3. 셰이더 플랫폼마다 되는 기능이 다르다</h2>
+
+<p><b>언제 보나.</b> "이 기기에서 Nanite 가 되나?", "Lumen 을 켰는데 폰에서 왜 안 되지?" 를 판단할 때. 답은 프로젝트 설정이 아니라 <b>셰이더 플랫폼</b>에 달려 있다.</p>
+
+<p>플랫폼마다 <code>Engine/Config/&lt;플랫폼&gt;/DataDrivenPlatformInfo.ini</code> 에 셰이더 플랫폼별 지원 값(<code>bSupportsNanite</code>, <code>bSupportsLumenGI</code>)이 적혀 있고, 엔진은 그 값을 읽어 판단한다.</p>
+
+<div class="tablewrap">
+<table class="wide">
+<thead><tr><th>셰이더 플랫폼</th><th>기능 등급</th><th>Nanite</th><th>Lumen GI</th></tr></thead>
+<tbody>
+<tr><td><code>SP_PCD3D_SM6</code></td><td>SM6</td><td class="yn ok">&#9675;</td><td class="yn ok">&#9675;</td></tr>
+<tr><td><code>SP_PCD3D_SM5</code></td><td>SM5</td><td class="yn dep">&#10005;</td><td class="yn ok">&#9675;</td></tr>
+<tr><td><code>SP_VULKAN_ES3_1_ANDROID</code></td><td>ES3_1</td><td class="yn dep">&#10005;</td><td class="yn dep">&#10005;</td></tr>
+<tr><td><code>SP_OPENGL_ES3_1_ANDROID</code></td><td>ES3_1</td><td class="yn dep">&#10005;</td><td class="yn dep">&#10005;</td></tr>
+<tr><td><code>SP_VULKAN_SM5_ANDROID</code></td><td>SM5</td><td class="yn dep">&#10005;</td><td class="yn ok">&#9675;</td></tr>
+<tr><td><code>SP_METAL_ES3_1_IOS</code></td><td>ES3_1</td><td class="yn dep">&#10005;</td><td class="yn dep">&#10005;</td></tr>
+<tr><td><code>SP_METAL_SM5_IOS</code></td><td>SM5</td><td class="yn dep">&#10005;</td><td class="yn dep">&#10005;</td></tr>
+<tr><td><code>SP_METAL_SM6_IOS</code></td><td>SM6</td><td class="yn ok">&#9675;</td><td class="yn ok">&#9675;</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>읽을 것 네 가지다.</p>
+
+<ul>
+<li><b>Nanite 는 SM6 급에서만 된다.</b> Windows 라도 <code>SP_PCD3D_SM5</code> 로 돌면 안 된다. "PC 니까 되겠지" 가 통하지 않는다</li>
+<li><b>모바일 기능 등급(ES3_1)에서는 둘 다 안 된다.</b> 모바일 렌더러는 이 기능들의 대상이 아니다</li>
+<li><b>Android 에는 SM6 셰이더 플랫폼이 없다.</b> 가장 높은 경로가 <code>SP_VULKAN_SM5_ANDROID</code> 이고, 거기서 Lumen GI 는 되지만 Nanite 는 안 된다</li>
+<li><b>iOS 는 <code>SP_METAL_SM6_IOS</code> 에서 Nanite·Lumen 이 모두 된다.</b> 같은 "모바일 기기" 라도 어느 셰이더 플랫폼으로 도느냐에 따라 갈린다</li>
+</ul>
+
+<p class="note">VSM 은 Nanite 를 지원하는 플랫폼에서만 켜진다 &mdash; 그 의존 관계는 <a href="render-feature-dependencies.html">렌더링 기능 의존 관계</a>에 있다. Nanite 를 켜고 끄는 층과 플랫폼별 지원은 <a href="render-nanite-switches.html">Nanite ② 켜는 층</a>에 정리해 두었다.</p>
+
+<h2>4. 프로젝트 설정 &mdash; 어떤 셰이더 플랫폼을 쿡할지</h2>
+
+<p><b>언제 쓰나.</b> 패키징 전에 "이 플랫폼에서 어느 경로까지 넣을까" 를 정할 때. 여기서 켠 것만 <b>셰이더가 패키지에 들어간다</b> &mdash; 켤수록 쿡 시간과 패키지 용량이 늘어난다.</p>
+
+<h3>Windows &mdash; 기본 RHI</h3>
+
+<p><b>Project Settings &rarr; Platforms &rarr; Windows &rarr; Default RHI</b> (<code>WindowsTargetSettings.h</code> 의 <code>EDefaultGraphicsRHI</code>). 선택지는 <b>Default</b>, <b>DirectX 11</b>, <b>DirectX 12</b>, <b>Vulkan</b> 넷이다. Windows 의 셰이더 플랫폼은 <code>SP_PCD3D_SM5</code> 와 <code>SP_PCD3D_SM6</code> 다.</p>
+
+<h3>Android &mdash; 세 스위치</h3>
+
+<div class="tablewrap">
+<table class="wide">
+<thead><tr><th>표시 이름</th><th>프로퍼티</th><th>무엇을 넣나</th></tr></thead>
+<tbody>
+<tr><td><b>Support OpenGL ES3.2</b></td><td><code>bBuildForES31</code></td><td>OpenGL ES 경로. 공식 문서 기준 Android 의 기본 기능 등급은 OpenGL ES 3.2(엔진 등급 이름은 ES3_1)다</td></tr>
+<tr><td><b>Support Vulkan</b></td><td><code>bSupportsVulkan</code></td><td>Vulkan 모바일 경로(<code>SP_VULKAN_ES3_1_ANDROID</code>)</td></tr>
+<tr><td><b>Support Vulkan Desktop [Experimental]</b></td><td><code>bSupportsVulkanSM5</code></td><td>Vulkan 데스크톱 렌더러 경로(<code>SP_VULKAN_SM5_ANDROID</code>)</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>iOS &mdash; 세 스위치</h3>
+
+<div class="tablewrap">
+<table class="wide">
+<thead><tr><th>표시 이름</th><th>프로퍼티</th><th>무엇을 넣나</th></tr></thead>
+<tbody>
+<tr><td><b>Metal Mobile Renderer</b></td><td><code>bSupportsMetal</code></td><td>Metal 모바일 경로(<code>SP_METAL_ES3_1_IOS</code>)</td></tr>
+<tr><td><b>Metal Mobile SM5 Renderer</b></td><td><code>bSupportsMetalMobileSM5</code></td><td>Metal SM5 경로(<code>SP_METAL_SM5_IOS</code>)</td></tr>
+<tr><td><b>Metal Mobile SM6 Renderer (Experimental)</b></td><td><code>bSupportsMetalMobileSM6</code></td><td>Metal SM6 경로(<code>SP_METAL_SM6_IOS</code>). Nanite·Lumen 이 여기서 열린다</td></tr>
+</tbody>
+</table>
+</div>
+
+<p class="note">기본값은 Android 의 Vulkan Desktop, iOS 의 SM5·SM6 스위치 모두 <b>꺼짐</b>이다. 그래서 기본 설정 그대로면 모바일 기기는 ES3_1 모바일 렌더러로 돈다. 공식 문서의 일부 페이지는 이전 버전 기준이라 엔진 소스와 다를 수 있다 &mdash; 이 글은 UE 5.8 소스를 따른다.</p>
+
+<h2>5. 기기가 실행될 때 길을 고르는 순서</h2>
+
+<p><b>언제 보나.</b> "이 폰이 Vulkan 으로 도나, OpenGL ES 로 도나?" 를 확인할 때. 엔진은 실행할 때 기기와 프로젝트 설정을 보고 <b>셰이더 플랫폼 하나를 고른다.</b> 그 순서가 플랫폼 코드에 박혀 있다.</p>
+
+<p>아래 그림은 그 순서를 관문으로 옮긴 것이다. 왼쪽에서 <b>기기</b>가 출발해 관문을 지나고, 각 관문의 예/아니오에 따라 오른쪽 결과 상자 하나에 도착한다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>그림의 요소</th><th>무엇인가</th></tr></thead>
+<tbody>
+<tr><td><b>왼쪽 위 점</b></td><td>이 기기(토큰). 관문을 따라 움직인다</td></tr>
+<tr><td><b>둥근 상자</b></td><td>관문(질문). <b>예</b> 면 아래로, <b>아니오</b> 면 오른쪽 결과로 간다</td></tr>
+<tr><td><b>진한 선</b></td><td>이번 설정에서 기기가 실제로 간 길. <b>흐린 선</b>은 안 간 길</td></tr>
+<tr><td><b>오른쪽 상자</b></td><td>결정된 셰이더 플랫폼. 아래 작은 글씨가 기능 등급</td></tr>
+<tr><td><b>아래 readout</b></td><td>셰이더 플랫폼 이름 · 기능 등급 · 렌더러 · Nanite · Lumen GI</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>무엇을 보면 되나.</b> 체크박스를 바꾸면 기기가 지나는 길과 도착 상자가 즉시 바뀐다. <b>어느 관문에서 갈렸는지</b>를 보라 &mdash; 같은 "Vulkan 을 켰다" 도 기기 프로필 하나에 막히면 OpenGL ES 로 떨어지고, 프로젝트 SM5 스위치를 켜지 않으면 Vulkan 이어도 ES3_1 에 머문다.</p>
+
+<div class="panel">
+  <div class="ctl">
+    <button type="button" id="pfPlay" aria-pressed="true">일시정지</button>
+    <button type="button" id="pfReset">처음으로</button>
+  </div>
+
+  <div class="ctl chk">
+    <label><input type="radio" name="pfPlat" value="android" checked> Android</label>
+    <label><input type="radio" name="pfPlat" value="ios"> iOS</label>
+  </div>
+
+  <div class="ctl chk" id="pfCtl">
+    <div id="pfAndroid" style="display:contents">
+      <label><input type="checkbox" id="pfVkProj" checked> <code>bSupportsVulkan</code> (프로젝트: Support Vulkan)</label>
+      <label><input type="checkbox" id="pfVkDev" checked> 기기에 Vulkan 드라이버·셰이더 있음</label>
+      <label><input type="checkbox" id="pfDisVk" checked> <code>r.Android.DisableVulkanSupport</code> = 1 (기기 프로필)</label>
+      <label><input type="checkbox" id="pfVkSm5Proj"> <code>bSupportsVulkanSM5</code> (프로젝트: Support Vulkan Desktop)</label>
+      <label><input type="checkbox" id="pfVkSm5Dev"> 기기가 Vulkan SM5 가능</label>
+    </div>
+    <div id="pfIOS" style="display:none;flex-direction:column;align-items:stretch">
+      <label><input type="checkbox" id="pfSm6Proj"> <code>bSupportsMetalMobileSM6</code> (프로젝트)</label>
+      <label><input type="checkbox" id="pfIos18" checked> iOS 18 이상</label>
+      <label><input type="checkbox" id="pfApple9"> GPU 가 Apple9 계열 이상</label>
+      <label><input type="checkbox" id="pfSm5Proj"> <code>bSupportsMetalMobileSM5</code> (프로젝트)</label>
+      <label><input type="checkbox" id="pfMetalProj" checked> <code>bSupportsMetal</code> (프로젝트)</label>
+    </div>
+  </div>
+
+  <div class="stage" data-sim><canvas id="cvPf" aria-label="기기가 관문을 차례로 지나며 셰이더 플랫폼 하나를 고른다. 예/아니오에 따라 진한 선을 따라 이동하고 오른쪽 결과 상자에 도착한다."></canvas></div>
+  <div class="readout" id="pfOut"></div>
+  <p class="verdict" id="pfVerdict"></p>
+</div>
+
+<p class="small">관문 순서는 실제 선택 코드를 단순화한 것이다. iOS 의 SM5 관문에는 바인드리스 조건 등이 더 있고, 실행 인자(<code>-es31</code>)에 따른 강제도 생략했다.</p>
+
+<p class="try"><b>해 볼 것.</b> <b>Android 기본값 그대로</b>면 OpenGL ES 로 간다 &mdash; 프로젝트에서 Vulkan 을 켰어도 기기 프로필의 <code>r.Android.DisableVulkanSupport</code> 가 막기 때문이다. 그 체크박스를 <b>끄면</b> 길이 Vulkan 으로 바뀐다. 이제 <b>iOS 로 바꾸고 SM6 를 켜라.</b> Apple9 가 꺼져 있어 SM6 조건이 안 맞고, 프로젝트 SM5 를 켜지 않았다면 SM5 가 아니라 <b>ES3.1 까지 내려간다.</b> Apple9 를 켜면 그때 SM6 로 바뀐다. 마지막으로 프로젝트 <code>bSupportsMetal</code> 까지 끄면 <b>실행 불가</b> 상자로 간다.</p>
+
+<h3>Android &mdash; 실제 순서</h3>
+
+<ol>
+<li><code>FAndroidMisc::ShouldUseVulkan</code> &mdash; Vulkan 사용 가능 <b>그리고</b> <code>r.Android.DisableVulkanSupport</code> &ne; 1 이면 VulkanRHI. 로그에 <code>VulkanRHI will be used!</code></li>
+<li>아니면 OpenGL ES. 로그에 <code>VulkanRHI will NOT be used:</code> &hellip; <code>OpenGL ES will be used.</code></li>
+<li><code>ShouldUseDesktopVulkan</code> &mdash; Vulkan SM5 사용 가능 <b>그리고</b> <code>r.Android.DisableVulkanSM5Support</code> &ne; 1 이면 로그에 <code>Vulkan SM5 RHI will be used!</code></li>
+</ol>
+
+<h3>iOS &mdash; 실제 순서</h3>
+
+<ol>
+<li>SM6 가능 = <b>iOS 18.0 이상 + GPU 가 <code>GPUFamilyApple9</code> 지원</b>. 프로젝트가 SM6 를 요청했고 기기가 가능하면 <code>SP_METAL_SM6_IOS</code></li>
+<li>아니면 프로젝트가 SM5 를 요청했으면 <code>SP_METAL_SM5_IOS</code></li>
+<li>아니면 프로젝트가 Metal 을 켰으면 <code>SP_METAL_ES3_1_IOS</code></li>
+<li>아니면 로그에 <code>This project has been built with project settings that are unsupported by this device</code></li>
+<li>실행 인자 <code>-es31</code> 은 ES3.1 을 강제한다</li>
+</ol>
+
+<p class="note">그래서 <b>SM6 조건이 안 맞으면, 프로젝트에서 SM5 를 요청하지 않은 한 ES3.1 로 내려간다.</b> 2번이 "아니오" 로 지나가기 때문이다 &mdash; 기기가 SM5 를 못해서가 아니라 프로젝트가 SM5 를 켜지 않아서다.</p>
+
+<h2>6. Android 에서 주의 &mdash; Vulkan 은 기기 프로필이 막는다</h2>
+
+<p><b>언제 보나.</b> 프로젝트에서 <b>Support Vulkan</b> 을 켜고 패키징했는데, 기기 로그에 <code>OpenGL ES will be used.</code> 가 나올 때. 프로젝트 설정은 맞는데도 안 되는 가장 흔한 이유다.</p>
+
+<p>공식 문서에 따르면 <b>모든 Android 기기 프로필에 <code>r.Android.DisableVulkanSupport</code> 가 들어 있고 기본값이 1</b> 이다. 즉 <b>기본적으로 Vulkan 을 막아 둔다.</b> 그래서 Vulkan 셰이더를 패키지에 넣어도, 그 기기 프로필에서 이 값을 0 으로 열어 둔 기기만 Vulkan 을 쓴다. 나머지는 OpenGL ES 로 간다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>상황</th><th>기기 로그</th></tr></thead>
+<tbody>
+<tr><td>Vulkan 사용 가능 &amp;&amp; <code>r.Android.DisableVulkanSupport</code> &ne; 1</td><td><code>VulkanRHI will be used!</code></td></tr>
+<tr><td>위 조건이 아님</td><td><code>VulkanRHI will NOT be used:</code> &hellip; <code>OpenGL ES will be used.</code></td></tr>
+<tr><td>Vulkan SM5 사용 가능 &amp;&amp; <code>r.Android.DisableVulkanSM5Support</code> &ne; 1</td><td><code>Vulkan SM5 RHI will be used!</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<p>그래서 "Vulkan 을 켰다" 는 말은 두 가지를 함께 봐야 한다. <b>프로젝트가 Vulkan 셰이더를 넣었나</b>(4절)와 <b>이 기기의 프로필이 Vulkan 을 허용하나</b>(6절)다. 둘 중 하나만 맞으면 OpenGL ES 로 간다. 기기 프로필의 상속과 ini 순서는 <a href="opt-scalability-config.html">품질 단계와 ini 순서</a>에 정리해 두었다.</p>
+
+<h2>7. 고사양 모바일에서 데스크톱 렌더러</h2>
+
+<p><b>언제 쓰나.</b> 최신 폰에서 PC 급 기능(Nanite·Lumen)을 쓰고 싶을 때. 모바일 렌더러를 쓰지 않고 <b>모바일 기기에서 데스크톱 렌더러를 돌리는</b> 경로다.</p>
+
+<div class="tablewrap">
+<table class="wide">
+<thead><tr><th>플랫폼</th><th>켜는 스위치</th><th>조건</th><th>되는 것</th></tr></thead>
+<tbody>
+<tr><td><b>iOS</b></td><td><b>Metal Mobile SM6 Renderer (Experimental)</b><br><code>bSupportsMetalMobileSM6</code></td><td>iOS 18.0 이상 + GPU 가 <code>GPUFamilyApple9</code> 지원</td><td>Nanite · Lumen GI · TSR. 레이 트레이싱도 지원 표시가 있다(<b>Enable Ray Tracing (SM6 Experimental)</b>)</td></tr>
+<tr><td><b>Android</b></td><td><b>Support Vulkan Desktop [Experimental]</b><br><code>bSupportsVulkanSM5</code></td><td>Vulkan SM5 를 낼 수 있는 기기</td><td>Lumen GI. <b>Nanite 는 안 된다</b> &mdash; Android 에 SM6 셰이더 플랫폼이 없다</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>공식 문서는 이 경로를 <b>iOS 베타, Android Vulkan 실험 단계</b>로 적는다. 그래서 "최신 폰이니 켜면 되겠지" 로 접근하면 안 된다. <b>콘텐츠와 셰이더를 두 경로 모두에서 검증해야 한다</b> &mdash; 모바일 렌더러로 보던 화면과 데스크톱 렌더러로 보는 화면은 같은 프로젝트인데도 다르게 나온다(1절).</p>
+
+<h2>8. 깨지는 장면</h2>
+
+<ol>
+<li><b>Vulkan 을 켜서 패키징했는데 로그에 <code>OpenGL ES will be used.</code></b> &mdash; 기기 프로필의 <code>r.Android.DisableVulkanSupport</code> 가 기본값 1 이라 막힌 것이다. 6절. 그 기기 프로필에서 0 으로 열어야 Vulkan 으로 간다.</li>
+<li><b>iOS SM6 를 켰는데 구형 아이폰에서 모바일 렌더러로 나온다</b> &mdash; iOS 18 미만이거나 GPU 가 Apple9 계열이 아니면 SM6 조건이 안 맞는다. 프로젝트에서 SM5 를 켜 두지 않았다면 <b>SM5 를 건너뛰고 ES3.1</b> 로 간다(5절). 기기는 잘못이 없고 조건이 안 맞은 것이다.</li>
+<li><b>에디터에서는 PC 처럼 보이는데 폰에서만 다르다</b> &mdash; 그냥 PC 에디터는 데스크톱 렌더러(<code>SM5</code>/<code>SM6</code>)로 그린다. 모바일 모습을 보려면 <b>미리보기 플랫폼(Preview Platform)</b> 을 모바일로 바꿔야 한다. 9절.</li>
+<li><b>Vulkan 과 GLES 를 둘 다 넣고 PSO 캐시를 하나만 모았다</b> &mdash; 공식 문서에 따르면 두 API 로 출시하면 <b>RHI 별로 캐시를 따로 모아</b> 넣어야 한다. 하나만 넣으면 다른 RHI 에서는 캐시가 없는 상태로 시작한다.</li>
+</ol>
+
+<h2>9. 확인하는 법</h2>
+
+<div class="tablewrap">
+<table class="wide">
+<thead><tr><th>확인 대상</th><th>방법</th><th>보이는 것</th></tr></thead>
+<tbody>
+<tr><td><b>어느 RHI 로 떴나</b></td><td>기기 로그</td><td><code>VulkanRHI will be used!</code> · <code>VulkanRHI will NOT be used:</code> &hellip; <code>OpenGL ES will be used.</code> · <code>Vulkan SM5 RHI will be used!</code></td></tr>
+<tr><td><b>프레임이 어디서 쓰나</b></td><td><code>stat unit</code></td><td>Game · Draw · GPU 시간. 렌더러가 바뀌면 이 숫자도 바뀐다</td></tr>
+<tr><td><b>RHI 통계</b></td><td><code>stat RHI</code></td><td>드로 콜·메모리 등 RHI 쪽 통계</td></tr>
+<tr><td><b>모바일에서 어떻게 보이나</b></td><td>에디터 미리보기 플랫폼(Preview Platform)</td><td>PC 에디터를 모바일 설정으로 그려 본 화면</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>10. 공식 문서</h2>
+
+<ul>
+<li><a href="https://dev.epicgames.com/documentation/unreal-engine/rendering-features-reference">Rendering Features Reference</a> &mdash; 플랫폼·렌더러별 기능 지원 표</li>
+<li><a href="https://dev.epicgames.com/documentation/en-us/unreal-engine/using-the-android-vulkan-mobile-renderer-in-unreal-engine">Using the Android Vulkan Mobile Renderer</a> &mdash; Android Vulkan 을 켜는 법</li>
+<li><a href="https://dev.epicgames.com/documentation/unreal-engine/customizing-device-profiles-and-scalability-in-unreal-engine-projects-for-android">Customizing Device Profiles and Scalability for Android</a> &mdash; Android 기기 프로필과 Vulkan 게이트</li>
+<li><a href="https://dev.epicgames.com/documentation/unreal-engine/using-the-desktop-renderer-on-mobile-in-unreal-engine">Using the Desktop Renderer on Mobile</a> &mdash; 모바일에서 데스크톱 렌더러</li>
+<li><a href="https://dev.epicgames.com/documentation/en-us/unreal-engine/using-the-mobile-previewer-in-unreal-engine">Using the Mobile Previewer</a> &mdash; 에디터 미리보기 플랫폼</li>
+<li><a href="https://dev.epicgames.com/documentation/unreal-engine/manually-creating-bundled-pso-caches-in-unreal-engine">Manually Creating Bundled PSO Caches</a> &mdash; PSO 캐시를 RHI 별로 모으기</li>
+</ul>
+
+<div class="nextprev">
+<a href="rbase-mobile-gpu.html">&larr; ③ 모바일 GPU</a>
+<a href="rbase-frame.html">① 한 프레임이 그려지는 길 &rarr;</a>
+</div>
+
+</article>
+
+<footer class="site-foot">
+<p>이 편은 플랫폼과 기능 등급이 렌더러를 가르는 층을 다뤘다. 한 프레임의 순서는 ①편, Forward 와 Deferred 의 차이는 ②편, 모바일 GPU 의 특성은 ③편에 있다.</p>
+</footer>
+
+</div>
+
+<script>
+/* 기기가 셰이더 플랫폼을 고르는 길.
+   결정 규칙은 엔진의 선택 순서를 옮기고, 관문 그림은 단순화한 것이다.
+   Android: ShouldUseVulkan → (Vulkan) ShouldUseDesktopVulkan 이면 SM5, 아니면 Vulkan ES3.1 / 아니면 OpenGL ES.
+   iOS:     SM6 조건(iOS 18 + Apple9) → 프로젝트 SM5 → 프로젝트 Metal(ES3.1) → 실행 불가. */
+function initPlatforms(){
+  if (!window.Viz) return;
+  var btnPlay = document.getElementById('pfPlay');
+  var btnReset = document.getElementById('pfReset');
+  var out = document.getElementById('pfOut');
+  var verdict = document.getElementById('pfVerdict');
+  if (!btnPlay || !btnReset || !out || !verdict) return;
+
+  var plat = 'android';
+  var SPEED = 95, HOLD = 1.3;
+
+  var RES = {
+    GLES:   {short:'OpenGL ES',  grade:'ES3_1', sp:'SP_OPENGL_ES3_1_ANDROID', renderer:'모바일',   nanite:'×', lumen:'×'},
+    VK_SM5: {short:'Vulkan SM5', grade:'SM5',   sp:'SP_VULKAN_SM5_ANDROID',   renderer:'데스크톱', nanite:'×', lumen:'○'},
+    VK_ES:  {short:'Vulkan',     grade:'ES3_1', sp:'SP_VULKAN_ES3_1_ANDROID', renderer:'모바일',   nanite:'×', lumen:'×'},
+    M_SM6:  {short:'Metal SM6',  grade:'SM6',   sp:'SP_METAL_SM6_IOS',        renderer:'데스크톱', nanite:'○', lumen:'○'},
+    M_SM5:  {short:'Metal SM5',  grade:'SM5',   sp:'SP_METAL_SM5_IOS',        renderer:'데스크톱', nanite:'×', lumen:'×'},
+    M_ES:   {short:'Metal',      grade:'ES3_1', sp:'SP_METAL_ES3_1_IOS',      renderer:'모바일',   nanite:'×', lumen:'×'},
+    FAIL:   {short:'실행 불가',  grade:'—',     sp:'—',                       renderer:'—',        nanite:'—', lumen:'—'}
+  };
+
+  var EDGES = {
+    android: [
+      {from:'start', to:'g1', label:''},
+      {from:'g1', to:'g2', label:'예'},
+      {from:'g1', to:'rGLES', label:'아니오'},
+      {from:'g2', to:'rSM5', label:'예'},
+      {from:'g2', to:'rES', label:'아니오'}
+    ],
+    ios: [
+      {from:'start', to:'g1', label:''},
+      {from:'g1', to:'rSM6', label:'예'},
+      {from:'g1', to:'g2', label:'아니오'},
+      {from:'g2', to:'rSM5', label:'예'},
+      {from:'g2', to:'g3', label:'아니오'},
+      {from:'g3', to:'rES', label:'예'},
+      {from:'g3', to:'rFAIL', label:'아니오'}
+    ]
+  };
+
+  var ROUTE = {
+    GLES:[0,2], VK_SM5:[0,1,3], VK_ES:[0,1,4],
+    M_SM6:[0,1], M_SM5:[0,2,3], M_ES:[0,2,4,5], FAIL:[0,2,4,6]
+  };
+
+  var TEXT = {
+    GLES: '①에서 막혔다 — 프로젝트 Vulkan·기기 Vulkan 지원·r.Android.DisableVulkanSupport 중 하나가 아니오다. OpenGL ES 모바일 렌더러로 간다.',
+    VK_SM5: '①을 통과하고 ②도 예다. Vulkan 데스크톱 렌더러(SM5)로 간다 — Android 에서 Lumen GI 가 열리는 가장 높은 경로다.',
+    VK_ES: '①은 통과했지만 ②가 아니오다. Vulkan 이어도 기능 등급은 ES3_1 이라 모바일 렌더러로 그린다.',
+    M_SM6: '세 조건(프로젝트 SM6 · iOS 18 이상 · Apple9 GPU)이 모두 맞아 Metal SM6 로 간다. Nanite·Lumen GI 가 열린다.',
+    M_SM5: 'SM6 조건이 안 맞아 ②로 내려왔고, 프로젝트 SM5 가 켜져 있어 Metal SM5 로 간다.',
+    M_ES: 'SM6 조건이 안 맞고 프로젝트 SM5 도 요청하지 않았다. Metal 모바일 경로(ES3.1)까지 내려간다.',
+    FAIL: 'bSupportsMetal 까지 꺼져 있다. 이 프로젝트 설정으로는 이 기기에서 실행할 수 없다.'
+  };
+
+  function checked(id){
+    var el = document.getElementById(id);
+    return !!(el && el.checked);
+  }
+
+  function decide(){
+    if (plat === 'android'){
+      var vk = checked('pfVkProj') && checked('pfVkDev') && !checked('pfDisVk');
+      if (!vk) return 'GLES';
+      return (checked('pfVkSm5Proj') && checked('pfVkSm5Dev')) ? 'VK_SM5' : 'VK_ES';
+    }
+    var sm6 = checked('pfSm6Proj') && checked('pfIos18') && checked('pfApple9');
+    if (sm6) return 'M_SM6';
+    if (checked('pfSm5Proj')) return 'M_SM5';
+    if (checked('pfMetalProj')) return 'M_ES';
+    return 'FAIL';
+  }
+
+  var key = decide();
+
+  function layout(w, h){
+    var isA = plat === 'android';
+    var rows = isA ? 3 : 4;
+    var pad = 10;
+    var gw = Math.min(172, Math.max(116, w * 0.46));
+    var rw = Math.min(150, Math.max(84, w * 0.34));
+    var gap = w - pad * 2 - gw - rw;
+    if (gap < 16){
+      rw = Math.max(70, rw - (16 - gap));
+      gap = 16;
+    }
+    var top = 36, rowH = (h - 50) / rows;
+    function ry(i){ return top + rowH * (i + 0.5); }
+    var gx = pad + gw / 2, rx = w - pad - rw / 2;
+    var nodes = isA ? {
+      start:{x:gx, y:26, type:'start'},
+      g1:{x:gx, y:ry(0), type:'gate', q:'① Vulkan 사용 가능?'},
+      g2:{x:gx, y:ry(1), type:'gate', q:'② Vulkan SM5?'},
+      rGLES:{x:rx, y:ry(0), type:'res', r:'GLES'},
+      rSM5:{x:rx, y:ry(1), type:'res', r:'VK_SM5'},
+      rES:{x:rx, y:ry(2), type:'res', r:'VK_ES'}
+    } : {
+      start:{x:gx, y:26, type:'start'},
+      g1:{x:gx, y:ry(0), type:'gate', q:'① SM6 가능?'},
+      g2:{x:gx, y:ry(1), type:'gate', q:'② 프로젝트 SM5?'},
+      g3:{x:gx, y:ry(2), type:'gate', q:'③ 프로젝트 Metal?'},
+      rSM6:{x:rx, y:ry(0), type:'res', r:'M_SM6'},
+      rSM5:{x:rx, y:ry(1), type:'res', r:'M_SM5'},
+      rES:{x:rx, y:ry(2), type:'res', r:'M_ES'},
+      rFAIL:{x:rx, y:ry(3), type:'res', r:'FAIL'}
+    };
+    return {gw:gw, rw:rw, nodes:nodes, pad:pad};
+  }
+
+  function waypoints(L, k){
+    var ed = EDGES[plat], route = ROUTE[k], nodes = L.nodes;
+    var pts = [];
+    var first = nodes[ed[route[0]].from];
+    pts.push({x:first.x, y:first.y});
+    for (var i = 0; i < route.length; i++){
+      var to = nodes[ed[route[i]].to];
+      if (to.type === 'res') pts.push({x:to.x - L.rw / 2 - 6, y:to.y});
+      else pts.push({x:to.x, y:to.y});
+    }
+    return pts;
+  }
+
+  function pointAt(pts, s){
+    var rem = s;
+    for (var i = 0; i < pts.length - 1; i++){
+      var dx = pts[i + 1].x - pts[i].x, dy = pts[i + 1].y - pts[i].y;
+      var d = Math.sqrt(dx * dx + dy * dy);
+      if (rem <= d){
+        var k = d > 1e-6 ? rem / d : 0;
+        return {x:pts[i].x + dx * k, y:pts[i].y + dy * k};
+      }
+      rem -= d;
+    }
+    return pts[pts.length - 1];
+  }
+
+  function drawEdge(ctx, a, b, c, on){
+    ctx.globalAlpha = on ? 1 : 0.38;
+    Viz.arrow(ctx, a.x, a.y, b.x, b.y, on ? c.accent : c.line, on ? 2.2 : 1.2);
+    ctx.globalAlpha = 1;
+  }
+
+  var v = Viz.view('cvPf', function(w){ return w < 520 ? 330 : 300; }, function(v){
+    var c = v.c, ctx = v.ctx, w = v.w, h = v.h;
+    if (!(w > 0) || !(h > 0)) return;
+    var L = layout(w, h), nodes = L.nodes, ed = EDGES[plat], route = ROUTE[key];
+    if (!route) return;
+    var chosen = [false, false, false, false, false, false, false];
+    for (var i = 0; i < route.length; i++) chosen[route[i]] = true;
+
+    Viz.text(ctx, plat === 'android' ? 'Android — Vulkan · OpenGL ES 선택' : 'iOS — Metal SM6 · SM5 · ES3.1 선택',
+      L.pad, 11, c.dim, 9.5, 'left');
+
+    for (var e = 0; e < ed.length; e++){
+      if (chosen[e]) continue;
+      drawEdge(ctx, nodes[ed[e].from], nodes[ed[e].to], c, false);
+    }
+    for (var e2 = 0; e2 < ed.length; e2++){
+      if (!chosen[e2]) continue;
+      drawEdge(ctx, nodes[ed[e2].from], nodes[ed[e2].to], c, true);
+    }
+
+    for (var e3 = 0; e3 < ed.length; e3++){
+      if (!ed[e3].label) continue;
+      var a = nodes[ed[e3].from], b = nodes[ed[e3].to];
+      var mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+      var vert = Math.abs(b.y - a.y) > Math.abs(b.x - a.x);
+      Viz.text(ctx, ed[e3].label, vert ? mx + 7 : mx, vert ? my : my - 10,
+        chosen[e3] ? c.accent : c.dim, 9, vert ? 'left' : 'center');
+    }
+
+    var ghh = 34;
+    for (var gi = 0; gi < ed.length; gi++){
+      var node = nodes[ed[gi].from];
+      if (!node || node.type !== 'gate') continue;
+      var onGate = false;
+      for (var ci = 0; ci < route.length; ci++){
+        if (ed[route[ci]].from === ed[gi].from) onGate = true;
+      }
+      Viz.roundRect(ctx, node.x - L.gw / 2, node.y - ghh / 2, L.gw, ghh, 8);
+      ctx.fillStyle = onGate ? c.sf2 : c.sf; ctx.fill();
+      ctx.lineWidth = onGate ? 1.8 : 1.2;
+      ctx.strokeStyle = onGate ? c.accent : c.line; ctx.stroke();
+      Viz.text(ctx, node.q, node.x, node.y, onGate ? c.text : c.dim, 9, 'center');
+    }
+
+    for (var ri = 0; ri < ed.length; ri++){
+      var rn = nodes[ed[ri].to];
+      if (!rn || rn.type !== 'res') continue;
+      var r = RES[rn.r], onRes = false;
+      for (var cj = 0; cj < route.length; cj++){
+        if (ed[route[cj]].to === ed[ri].to) onRes = true;
+      }
+      Viz.roundRect(ctx, rn.x - L.rw / 2, rn.y - ghh / 2, L.rw, ghh, 8);
+      ctx.fillStyle = onRes ? c.sf2 : c.sf; ctx.fill();
+      ctx.lineWidth = onRes ? 2 : 1.2;
+      ctx.strokeStyle = onRes ? c.accent : c.line; ctx.stroke();
+      Viz.text(ctx, r.short, rn.x, rn.y - 7, onRes ? c.accent : c.dim, 9.5, 'center');
+      Viz.text(ctx, r.grade, rn.x, rn.y + 8, onRes ? c.text : c.dim, 9, 'center');
+    }
+
+    var pts = waypoints(L, key), total = 0;
+    for (var p = 0; p < pts.length - 1; p++){
+      var dx = pts[p + 1].x - pts[p].x, dy = pts[p + 1].y - pts[p].y;
+      total += Math.sqrt(dx * dx + dy * dy);
+    }
+    var cycle = total / SPEED + HOLD;
+    var local = v.t % cycle;
+    var dist = Math.min(local * SPEED, total);
+    var pos = pointAt(pts, dist);
+    ctx.beginPath(); ctx.arc(pos.x, pos.y, 6, 0, Math.PI * 2);
+    ctx.fillStyle = c.accent; ctx.fill();
+    ctx.lineWidth = 2; ctx.strokeStyle = c.sf; ctx.stroke();
+
+    Viz.text(ctx, '기기', nodes.start.x + 10, nodes.start.y + 1, c.text, 9, 'left');
+    Viz.text(ctx, '진한 선 = 이번에 간 길 · 흐린 선 = 안 간 길', w / 2, h - 9, c.dim, 9, 'center');
+  });
+  if (!v) return;
+
+  function cell(k, val, tone, extra){
+    return '<div class="cell"><span class="k">' + k + '</span>' +
+           '<span class="v" style="color:var(--' + tone + ');' + (extra || '') + '">' + val + '</span></div>';
+  }
+
+  function update(){
+    key = decide();
+    var r = RES[key];
+    var tone = key === 'FAIL' ? 'warn' : 'accent';
+    out.innerHTML =
+      cell('셰이더 플랫폼', r.sp, tone, 'font-size:.74rem;overflow-wrap:anywhere') +
+      cell('기능 등급', r.grade, tone) +
+      cell('렌더러', r.renderer, key === 'FAIL' ? 'warn' : 'text') +
+      cell('Nanite', r.nanite, r.nanite === '○' ? 'accent' : (r.nanite === '—' ? 'text' : 'warn')) +
+      cell('Lumen GI', r.lumen, r.lumen === '○' ? 'accent' : (r.lumen === '—' ? 'text' : 'warn'));
+    verdict.className = 'verdict' + (key === 'FAIL' ? ' bad' : ' ok');
+    verdict.textContent = TEXT[key];
+    v.render();
+  }
+
+  var reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  var loop = Viz.animate(v, null, { paused: reduce });
+
+  function restart(){
+    v.t = 0;
+    v.render();
+  }
+
+  function syncBtn(){
+    var on = !!(loop && loop.playing());
+    btnPlay.textContent = on ? '일시정지' : '재생';
+    btnPlay.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+
+  var radios = document.querySelectorAll('input[name="pfPlat"]');
+  function onPlat(){
+    if (!this.checked) return;
+    plat = this.value;
+    document.getElementById('pfAndroid').style.display = plat === 'android' ? 'contents' : 'none';
+    document.getElementById('pfIOS').style.display = plat === 'ios' ? 'flex' : 'none';
+    update();
+    restart();
+  }
+  for (var i = 0; i < radios.length; i++) radios[i].addEventListener('change', onPlat);
+
+  var INPUTS = ['pfVkProj', 'pfVkDev', 'pfDisVk', 'pfVkSm5Proj', 'pfVkSm5Dev',
+                'pfSm6Proj', 'pfIos18', 'pfApple9', 'pfSm5Proj', 'pfMetalProj'];
+  function onSwitch(){
+    restart();
+    update();
+  }
+  for (var j = 0; j < INPUTS.length; j++){
+    var el = document.getElementById(INPUTS[j]);
+    if (el) el.addEventListener('change', onSwitch);
+  }
+
+  btnPlay.addEventListener('click', function(){
+    if (!loop) return;
+    if (loop.playing()) loop.pause(); else loop.play();
+    syncBtn();
+  });
+  btnReset.addEventListener('click', function(){ restart(); });
+
+  update();
+  syncBtn();
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initPlatforms);
+else initPlatforms();
+</script>
+
+</body>
+</html>

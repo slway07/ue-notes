@@ -1,0 +1,626 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>렌더링 기초 ③ 모바일 GPU — 타일, 대역폭, 서브패스와 멀티패스</title>
+<meta name="note-title" content="렌더링 기초 ③ 모바일 GPU — 타일, 대역폭, 서브패스와 멀티패스">
+<meta name="note-summary" content="모바일 GPU 는 화면을 타일로 나눠 칩 안의 작은 메모리에서 처리한다. 바깥 메모리로 오가는 양(대역폭)이 발열·배터리를 정한다. 모바일 Deferred 가 GBuffer 를 칩 안에 두는 서브패스와, 바깥 메모리를 왕복하는 멀티패스의 차이.">
+<meta name="note-tags" content="Rendering, Basics, Mobile, TileBasedGPU, Bandwidth, Deferred">
+<meta name="note-order" content="3">
+<meta name="note-category" content="렌더링 기초">
+<link rel="stylesheet" href="../assets/style.css?v=440c6c87">
+<script src="../assets/viz.js?v=1f25acfe"></script>
+<style>
+.note{font-size:.85rem;color:var(--text-dim);margin:8px 0 18px;line-height:1.6}
+.tablewrap{overflow-x:auto;margin:0 0 16px}
+.tablewrap table{margin:0}
+.tablewrap table.wide{min-width:560px}
+.tablewrap th{white-space:nowrap}
+.stage canvas{touch-action:none}
+#mobPanel .sl label{white-space:normal;font-size:.78rem}
+#mobPanel .readout .v{font-size:1rem}
+@media (max-width:560px){
+  #mobPanel .sl{grid-template-columns:1fr auto}
+  #mobPanel .sl label{grid-column:1 / -1}
+  #mobPanel .sl input{grid-column:1}
+  #mobPanel .sl output{grid-column:2;text-align:right;min-width:0}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<p><a class="back" href="../index.html">&larr; 목차</a></p>
+
+<header class="site-head">
+<h1>렌더링 기초 ③ 모바일 GPU — 타일, 대역폭, 서브패스와 멀티패스</h1>
+<p>모바일 GPU 는 화면을 타일로 나눠 칩 안의 작은 메모리에서 처리한다. 바깥 메모리로 오가는 양(대역폭)이 발열·배터리를 정한다. 모바일 Deferred 가 GBuffer 를 칩 안에 두는 서브패스와, 바깥 메모리를 왕복하는 멀티패스의 차이.</p>
+</header>
+
+<p class="note">시리즈: ① <a href="rbase-frame.html">한 프레임이 그려지는 길</a> · ② <a href="rbase-forward-deferred.html">Forward 와 Deferred</a> · ③ <b>모바일 GPU</b> · ④ <a href="rbase-platforms.html">플랫폼과 기능 등급</a></p>
+
+<article>
+
+<h2>1. 장면부터 — 폰이 뜨거워진다</h2>
+
+<p>같은 장면을 같은 해상도로 그렸다. PC 에디터에서는 조용하다. 폰에서는 10분쯤 지나면 등이 뜨겁고 프레임이 떨어진다. 셰이더 계산을 줄여 봐도 그대로인 경우가 많다.</p>
+
+<p>원인은 계산이 아니라 <b>메모리로 오가는 데이터</b>인 경우가 많다. 모바일 GPU 는 바깥 메모리에 닿을 때마다 전력을 쓴다. 그 전력이 열이 되고, 열이 차면 GPU 가 스스로 클럭을 낮춘다. 프레임이 떨어지는 것은 그때다.</p>
+
+<p>이 편은 세 가지를 본다. 왜 모바일 GPU 가 화면을 <b>타일</b>로 나눠 그리는지, 그 구조에서 <b>대역폭</b>이 무엇을 뜻하는지, 그리고 모바일 Deferred 가 GBuffer 를 칩 안에 두는 <b>서브패스</b>와 바깥 메모리를 왕복하는 <b>멀티패스</b>가 어떻게 다른지다. Forward 와 Deferred 자체는 <a href="rbase-forward-deferred.html">②편</a>에 있다.</p>
+
+<h2>2. 데스크톱 GPU 와 모바일 GPU</h2>
+
+<p>둘은 같은 일을 하지만 비용 구조가 다르다. 모바일 GPU 는 전력과 발열 안에서 움직여야 해서, 메모리를 다루는 방식부터 다르다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th></th><th>데스크톱 GPU</th><th>모바일 GPU</th></tr></thead>
+<tbody>
+<tr><td><b>메모리</b></td><td>전용 VRAM</td><td>CPU 와 시스템 메모리를 함께 쓴다</td></tr>
+<tr><td><b>통로</b></td><td>넓다</td><td>좁다</td></tr>
+<tr><td><b>전력</b></td><td>여유가 있다</td><td>배터리·발열 안에서 제한된다</td></tr>
+<tr><td><b>바깥 메모리 접근</b></td><td>상대적으로 싸다</td><td>비싸다 — 전력을 많이 먹는다</td></tr>
+<tr><td><b>그리기 방식</b></td><td>화면 전체를 한 번에 (즉시 모드)</td><td><b>타일 기반</b></td></tr>
+<tr><td><b>중간 결과</b></td><td>메모리에 그대로 쌓인다</td><td>타일 메모리에만 두고, 타일이 끝나면 결과만 내보낸다</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>타일 기반 GPU 는 화면을 작은 타일로 나눈다.</b> 타일 하나에 걸치는 그리기를 모아, <b>칩 안의 작은 타일 메모리</b>에서 끝낸다. 색·깊이·GBuffer 같은 중간 결과가 그동안 칩 밖으로 나가지 않는다. 타일이 끝나면 최종 결과만 바깥 메모리에 쓴다.</p>
+
+<p>이렇게 하는 이유는 바깥 메모리 접근이 전력을 많이 먹기 때문이다. 타일 메모리는 칩 안이라 훨씬 싸다. 그래서 모바일에서는 <b>한 타일 안에서 끝나는 일은 싸고, 화면 전체 크기의 버퍼를 여러 패스에 걸쳐 쓰고 읽는 일은 특히 비싸다.</b></p>
+
+<p>데스크톱 GPU 에는 이런 타일 메모리가 없다. 같은 설정, 같은 셰이더라도 비용 구조가 다르다. 이 차이가 이 편 전체의 이유다. 플랫폼별 기능 지원은 <a href="render-nanite-switches.html">Nanite ②편 5절</a>과 <a href="rbase-platforms.html">④편</a>에서 다룬다.</p>
+
+<p class="note">타일의 크기와 타일 메모리의 크기는 제조사·세대마다 다르다. 이 글에서는 그 수치를 쓰지 않는다. 이 글의 엔진 수치는 UE 5.8 소스 기준이다.</p>
+
+<h2>3. 대역폭 — 프레임마다 오가는 바이트</h2>
+
+<p>대역폭은 <b>프레임마다 바깥 메모리로 쓴 바이트와 다시 읽은 바이트</b>를 합한 양이다. 여기에 fps 를 곱하면 초당 트래픽이 된다.</p>
+
+<pre><code>프레임당 바깥 트래픽 = 쓴 바이트 + 다시 읽은 바이트
+초당 트래픽          = 프레임당 바깥 트래픽 × fps</code></pre>
+
+<p>이 값이 크면 두 가지가 따라온다. 하나는 <b>GPU 시간</b>이다 — 메모리가 데이터를 기다리는 동안 코어가 논다. 다른 하나는 <b>전력과 발열</b>이다. 모바일에서는 뒤쪽이 먼저 문제가 되기도 한다.</p>
+
+<p>해상도 1080×2400 을 예로 계산해 보자. 바이트 수는 형식과 설정을 단순화한 <b>예시 계산</b>이다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>계산</th><th>값</th></tr></thead>
+<tbody>
+<tr><td>픽셀 수</td><td>1080 × 2400 = 2,592,000</td></tr>
+<tr><td>최종 색 한 장 (4바이트/픽셀)</td><td>10,368,000 B ≈ <b>10.4 MB</b></td></tr>
+<tr><td>그 한 장을 30 fps 로 쓰기만</td><td>≈ <b>311 MB/s</b></td></tr>
+<tr><td>GBuffer 한 장 (16바이트/픽셀)</td><td>41,472,000 B ≈ 41.5 MB</td></tr>
+<tr><td>GBuffer 를 쓰고 다시 읽기 (16 + 16바이트)</td><td>82,944,000 B ≈ 82.9 MB / 프레임</td></tr>
+<tr><td>그 왕복을 30 fps 로</td><td>≈ 2,488 MB/s ≈ 2.5 GB/s</td></tr>
+<tr><td>같은 픽셀에서 최종 색 4바이트 대비</td><td>32 ÷ 4 = <b>8배</b></td></tr>
+</tbody>
+</table>
+</div>
+
+<p>픽셀 하나에 최종 색 4바이트를 쓰는 것과, GBuffer 16바이트를 쓰고 다음 패스에서 16바이트를 다시 읽는 것은 <b>8배</b> 차이다. 여기에 깊이와 최종 색까지 더하면 격차는 더 벌어진다. 4절의 시뮬레이션은 그 경우를 <b>11배</b>로 계산한다(예시).</p>
+
+<p>그리는 양 자체를 줄이는 방법은 따로 있다 — <a href="opt-lod.html">LOD</a> 와 <a href="opt-culling.html">컬링</a>이다. 이 편은 그린다고 정해진 픽셀을 <b>어떻게 처리하느냐</b>의 비용을 본다.</p>
+
+<p class="note">실제 바이트 수는 GBuffer 구성, 압축, 해상도 스케일, 오버드로우에 따라 다르다. 위 숫자는 개념을 보이기 위한 예시다.</p>
+
+<h2>4. 모바일 Deferred 의 두 방식</h2>
+
+<p>모바일 Deferred 는 <a href="rbase-forward-deferred.html">②편</a>에서 본 GBuffer 를 쓴다. 문제는 그 GBuffer 를 <b>어디에 두고, 조명이 어디서 읽느냐</b>다. 두 가지 방식이 있다.</p>
+
+<h3>서브패스 / 프레임버퍼 페치 — GBuffer 가 칩을 떠나지 않는다</h3>
+
+<p>GBuffer 를 쓰는 단계와 조명 단계를 <b>한 렌더 패스 안에서</b> 이어서 한다. GBuffer 는 타일 메모리에만 있고 바깥 메모리에 저장하지 않는다. 조명 단계는 같은 타일 메모리에서 GBuffer 를 읽는다. 바깥으로 나가는 것은 타일이 끝날 때의 <b>최종 색</b>뿐이다.</p>
+
+<ul>
+<li><b>Vulkan</b> 은 <b>서브패스</b>로 한다. 한 렌더 패스 안의 서브패스들이 첨부(attachment)를 타일 메모리에 둔 채로 넘어가고, 조명 서브패스는 GBuffer 를 <b>입력 첨부</b>로 읽는다.</li>
+<li><b>iOS 와 일부 GLES 기기</b>는 <b>프레임버퍼 페치(framebuffer fetch, 이하 FBF)</b> 로 한다. 프래그먼트 셰이더가 지금 프레임버퍼의 값(타일 메모리에 있는)을 직접 읽는다.</li>
+</ul>
+
+<h3>멀티패스 — GBuffer 를 바깥에 쓰고 다시 읽는다</h3>
+
+<p>GBuffer 를 바깥 메모리에 <b>전부 쓴다.</b> 다음 패스에서 조명이 그 GBuffer 를 <b>텍스처로 다시 읽는다.</b> GBuffer 한 장을 쓰고 다시 읽는 것만으로 최종 색 한 장의 여러 배에 해당하는 트래픽이 든다.</p>
+
+<p>대신 GBuffer 가 텍스처로 남아 있다. <b>GBuffer·깊이를 읽는 화면 공간 효과</b>를 GBuffer 작성과 조명 사이에 끼워 넣기 쉽다. 프레임버퍼 페치를 지원하지 않는 기기에서도 된다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th></th><th>서브패스 / 프레임버퍼 페치</th><th>멀티패스</th></tr></thead>
+<tbody>
+<tr><td><b>GBuffer 가 있는 곳</b></td><td>칩 안 타일 메모리</td><td>바깥 메모리</td></tr>
+<tr><td><b>바깥으로 나가는 것</b></td><td>최종 색</td><td>GBuffer·깊이를 쓰고, 다음 패스에서 다시 읽는다</td></tr>
+<tr><td><b>중간에 화면 공간 효과</b></td><td>끼워 넣기 어렵다 (패스가 하나로 이어진다)</td><td>쉽다 (GBuffer 가 텍스처로 남는다)</td></tr>
+<tr><td><b>필요한 지원</b></td><td>Vulkan 서브패스, iOS·GLES 프레임버퍼 페치</td><td>없음 — 어디서나 된다</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>스위치</h3>
+
+<p><code>r.Mobile.AllowFramebufferFetch</code> (<code>ConsoleManager.cpp</code>, 읽기 전용)가 둘 중 하나를 고른다. <b>0 이면 멀티패스(UE 5.8 기본값), 1 이면 서브패스·programmable blending 을 허용</b>한다. 설명 문구 그대로다 — 0 은 "Vulkan 에서 서브패스, iOS·GLES 에서 programmable blending 을 쓰지 않는 멀티패스 렌더링 (Deferred 에만 해당)", 1 은 "서브패스·programmable blending 허용".</p>
+
+<p>이 스위치는 <b>Deferred 에만</b> 해당한다. Forward 에서는 이 값과 관계없이 프레임버퍼 페치를 허용한다. 플랫폼 범위는 6절에서 본다.</p>
+
+<h3>그림으로 보는 두 방식</h3>
+
+<p>화면을 <b>6×10 타일</b>로 나눈 모형이다. 타일이 왼쪽 위부터 하나씩 처리되고, 그 사이 데이터가 칩 안 타일 메모리와 바깥 메모리 사이를 오간다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>그림의 요소</th><th>무엇인가</th></tr></thead>
+<tbody>
+<tr><td><b>6×10 격자 칸</b></td><td>화면을 나눈 타일. 한 번에 하나씩 처리된다</td></tr>
+<tr><td><b>accent 테두리 칸</b></td><td>지금 처리 중인 타일</td></tr>
+<tr><td><b>주황 기운 칸</b></td><td>GBuffer 가 바깥 메모리에 쓰인 타일 (아직 조명 전)</td></tr>
+<tr><td><b>초록 기운 칸</b></td><td>조명까지 끝나 최종 색이 나온 타일</td></tr>
+<tr><td><b>가운데 상자</b> (좁은 화면에서는 아래)</td><td>칩 안 타일 메모리. GBuffer 가 만들어지고 조명이 읽는 곳. 안의 <b>● GBuffer · ● 조명</b> 은 지금 켜진 단계다</td></tr>
+<tr><td><b>오른쪽 상자</b> (좁은 화면에서는 맨 아래)</td><td>바깥 메모리(DRAM). 타일 메모리를 떠난 데이터가 쌓인다</td></tr>
+<tr><td><b>작은 점</b></td><td>최종 색 데이터 (픽셀당 4바이트, 예시값)</td></tr>
+<tr><td><b>큰 주황 점</b></td><td>GBuffer 데이터 (픽셀당 16바이트, 최종 색의 네 배)</td></tr>
+<tr><td><b>점 앞의 화살표</b></td><td>데이터가 가는 방향 — 바깥으로 쓰기 / 다시 읽기</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>무엇을 보면 되나.</b> 기본값(FBF=0)에서는 화면을 <b>두 바퀴</b> 돈다. 1차에서 모든 타일이 GBuffer 를 바깥으로 보내고(큰 주황 점 무리), 2차에서 그 GBuffer 를 다시 받아 조명한 뒤 최종 색을 보낸다. 체크박스를 켜면(FBF=1) 한 바퀴로 끝나고, 바깥으로 나가는 점은 작은 최종 색뿐이다. 위쪽의 해상도 숫자와 아래 readout 도 같이 본다.</p>
+
+<div class="panel" id="mobPanel">
+  <div class="ctl">
+    <button type="button" id="mobPlay" aria-pressed="true">일시정지</button>
+    <button type="button" id="mobReset">처음으로</button>
+  </div>
+  <div class="ctl chk">
+    <label><input type="checkbox" id="mobFbf"> <code>r.Mobile.AllowFramebufferFetch</code> = 1 (기본 0)</label>
+  </div>
+  <div class="sl">
+    <label for="mobRes">해상도 (세로 픽셀)</label>
+    <input type="range" id="mobRes" min="720" max="2400" step="10" value="1600">
+    <output id="mobResOut">1600 (가로 720)</output>
+  </div>
+  <div class="sl">
+    <label for="mobFps">fps</label>
+    <input type="range" id="mobFps" min="30" max="60" step="1" value="30">
+    <output id="mobFpsOut">30 fps</output>
+  </div>
+  <div class="stage" data-sim="mobile-gpu">
+    <canvas id="cvMob" aria-label="화면을 6×10 타일로 나눈 모형. 타일이 차례로 처리되고, 서브패스에서는 타일마다 최종 색만, 멀티패스에서는 GBuffer 를 바깥 메모리에 썼다가 다시 읽는다."></canvas>
+  </div>
+  <div class="readout" id="mobOut"></div>
+  <p class="verdict" id="mobVerdict"></p>
+</div>
+
+<p class="try"><b>해 볼 것.</b> 체크박스를 <b>껐다 켜 보라.</b> 꺼져 있으면 화면이 두 바퀴 돌고 큰 주황 점이 쏟아지고, 켜면 한 바퀴에 작은 점만 나간다. readout 의 MB/s 도 함께 바뀐다. 이제 <b>해상도를 720 에서 2400 으로</b> 올려 보라. 픽셀 수가 약 <b>11배</b>가 되면서 MB/s 도 그만큼 는다. fps 를 30 에서 60 으로 올리면 초당 값이 두 배가 된다.</p>
+
+<p class="small">계수는 개념을 보이기 위한 예시값이다. 실제 비용은 기기·장면마다 다르다. 계산은 서브패스 = 최종 색 4바이트/픽셀, 멀티패스 = 쓰기 24바이트(GBuffer 16 + 깊이 4 + 최종 색 4) + 읽기 20바이트(GBuffer 16 + 깊이 4)로 두었다. 타일 6×10 과 처리 속도도 모형값이다.</p>
+
+<h2>5. GBuffer 크기 — 128비트와 160비트</h2>
+
+<p>모바일 Deferred 의 기본 GBuffer 는 픽셀당 <b>128비트(16바이트)</b> 다. <code>r.Mobile.ExtendedGBuffer</code> (<code>ConsoleManager.cpp</code>, 읽기 전용)를 켜면 <b>160비트(20바이트)</b> 가 된다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th><code>r.Mobile.ExtendedGBuffer</code></th><th>픽셀당</th><th>무엇이 늘어나나</th></tr></thead>
+<tbody>
+<tr><td><b>0</b> (기본)</td><td>128비트 · 16바이트</td><td>기본 GBuffer</td></tr>
+<tr><td><b>1</b></td><td>160비트 · 20바이트</td><td>클리어코트 아래쪽 노멀, 데칼 노멀 블렌딩과 함께 더 나은 노멀 인코딩 (정적 조명을 꺼야 함)</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>GBuffer 를 바깥에 쓰는 멀티패스에서 16 → 20바이트는 GBuffer 트래픽이 <b>25%</b> 늘어난다는 뜻이다(예시 계산). 확장 GBuffer 를 켤지는 화질과 발열의 맞바꿈이다.</p>
+
+<h3>단일 패스에서 확장 GBuffer 를 쓰려면</h3>
+
+<p>서브패스(단일 패스)에서 확장 GBuffer 를 쓰려면 기기 조건이 붙는다. <code>MobileUsesExtendedGBuffer</code> (<code>RenderUtils.cpp</code>) 주석이 경로별 조건을 적고 있다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>경로</th><th>단일 패스 + 확장 GBuffer 조건</th></tr></thead>
+<tbody>
+<tr><td><b>Android GLES</b></td><td>PLS 를 써서 128비트로 제한된다</td></tr>
+<tr><td><b>Vulkan</b></td><td><code>maxDescriptorSetInputAttachments &gt; 4</code> 이고 <code>maxColorAttachments &gt; 4</code></td></tr>
+<tr><td><b>iOS</b></td><td>A8 이상</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>공식 문서는 Android Vulkan 의 Mali 기기가 GBuffer·입력 첨부 제한이 엄격해서, 엔진의 기본 동작이 그 제한을 모든 기기에 적용한다고 설명한다. 그래서 확장 GBuffer 는 기기를 가려 가며 켜게 된다.</p>
+
+<h3>픽셀당 바이트가 곧 대역폭</h3>
+
+<p>GBuffer 를 바깥에 쓰는 멀티패스에서는 이 4바이트 차이가 그대로 대역폭 차이가 된다 — 16바이트 × 2(쓰기·읽기) = 32, 20바이트 × 2 = 40. 서브패스에서는 GBuffer 가 칩 안에 머물러서 바깥 트래픽의 차이로는 나타나지 않는다.</p>
+
+<h2>6. 엔진이 멀티패스를 고르는 조건</h2>
+
+<p><code>FMobileSceneRenderer::RequiresMultiPass</code> (<code>MobileShadingRenderer.cpp</code>) 가 아래 순서로 판단한다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>순서</th><th>조건</th><th>결과</th></tr></thead>
+<tbody>
+<tr><td>1</td><td>프레임버퍼 페치를 허용하지 않음 (Deferred)</td><td><b>멀티패스</b></td></tr>
+<tr><td>2</td><td>Vulkan</td><td>서브패스로 <b>단일 패스</b></td></tr>
+<tr><td>3</td><td>iOS 이고 기기가 프레임버퍼 페치를 지원</td><td><b>단일 패스</b></td></tr>
+<tr><td>4</td><td>Android GLES 이고 프레임버퍼 페치 또는 깊이·스텐실 페치를 지원</td><td><b>단일 패스</b></td></tr>
+<tr><td>5</td><td>그 밖의 Deferred</td><td><b>멀티패스</b></td></tr>
+</tbody>
+</table>
+</div>
+
+<p>요점은 둘이다. <b>프레임버퍼 페치를 허용하지 않으면 무조건 멀티패스다.</b> 허용하면 Vulkan·iOS·페치를 지원하는 GLES 가 단일 패스로 간다.</p>
+
+<p>허용 여부는 <code>FReadOnlyCVARCache::MobileAllowFramebufferFetchIniValue</code> (<code>ReadOnlyCVARCache.cpp</code>) 가 정한다. Vulkan 모바일·Metal 모바일·Android GLES 에서만 의미가 있고, Forward 면 항상 허용, Deferred 면 <code>r.Mobile.AllowFramebufferFetch</code> 값을 따른다. 다른 플랫폼은 프레임버퍼 페치가 없다.</p>
+
+<p><b>어떻게 쓰나.</b> CVar 는 읽기 전용이라 시작 전에 ini 에 넣어 둬야 한다.</p>
+
+<pre><code>; Config/DefaultEngine.ini
+[/Script/Engine.RendererSettings]
+r.Mobile.AllowFramebufferFetch=1</code></pre>
+
+<p>게임이 뜬 뒤 콘솔에서 <code>r.Mobile.AllowFramebufferFetch 1</code> 을 쳐도 그 세션에는 적용되지 않는다. ini 에 적고 다시 띄워야 하고, 셰이더 구성이 달라지므로 <b>쿡도 다시</b> 해야 한다. CVar 우선순위와 ini 적용 순서는 <a href="opt-scalability-config.html">품질 단계와 ini 순서</a>에 있다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>콘솔 변수</th><th>0</th><th>1</th><th>엔진 기본값</th><th>런타임 변경</th></tr></thead>
+<tbody>
+<tr><td><code>r.Mobile.AllowFramebufferFetch</code></td><td>Deferred 에서 멀티패스</td><td>서브패스·programmable blending 허용</td><td>0</td><td>✗ 읽기 전용</td></tr>
+<tr><td><code>r.Mobile.ExtendedGBuffer</code></td><td>128비트 GBuffer</td><td>160비트 GBuffer</td><td>0</td><td>✗ 읽기 전용</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>7. 언제 무엇을 고르나</h2>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>상황</th><th>선택</th><th>이유</th></tr></thead>
+<tbody>
+<tr><td>GBuffer·깊이를 읽는 화면 공간 효과를 많이 쓴다</td><td><b>멀티패스 감수</b></td><td>GBuffer 가 텍스처로 남아야 효과를 사이에 끼울 수 있다</td></tr>
+<tr><td>발열·배터리가 가장 중요하다</td><td><b><code>r.Mobile.AllowFramebufferFetch=1</code> 시험</b></td><td>GBuffer 가 칩 안에 머물러 바깥 트래픽이 크게 줄어든다</td></tr>
+<tr><td>Mali Vulkan 기기 비중이 크다</td><td><b>확장 GBuffer 주의</b></td><td>입력 첨부·컬러 첨부 제한이 엄격해 단일 패스 + 확장 GBuffer 조건이 까다롭다</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>바꾸면 반드시 <b>실제 기기에서 GPU 시간과 발열을 같이</b> 잰다. 대역폭이 줄어도 프레임 시간이 그대로일 수 있고(다른 병목), 반대로 프레임 시간은 그대로인데 발열이 줄어 몇 분 뒤부터 프레임이 올라오는 경우도 있다.</p>
+
+<h2>8. 깨지는 장면</h2>
+
+<p><b>(1) 에디터에서는 차이가 안 보이는데 폰에서만 뜨거워진다.</b> PC GPU 는 타일 메모리 구조가 아니고 전력·발열 제약도 다르다. 에디터(PC)에서 잰 숫자에는 이 차이가 드러나지 않는다. 그 숫자는 폰의 답이 아니다. 기기에서 잰다.</p>
+
+<p><b>(2) 콘솔에서 <code>r.Mobile.AllowFramebufferFetch 1</code> 을 쳤는데 안 바뀐다.</b> 읽기 전용이라 그 자리에서는 바뀌지 않는다. ini 에 넣고 다시 띄우고, 셰이더 구성이 달라지므로 쿡도 다시 한다. 프로파일러를 봐도 여전히 멀티패스로 보이면 이 경우다.</p>
+
+<p><b>(3) 해상도를 올렸더니 GPU 시간보다 발열이 먼저 문제가 된다.</b> 세로 픽셀을 720 에서 2400 으로 올리면 픽셀 수가 <b>약 11배</b>((2400/720)²)가 되고, 대역폭도 픽셀 수에 비례해 11배가 된다. 프레임 시간은 아직 여유인데 몇 분 뒤부터 프레임이 떨어진다면, 계산보다 <b>대역폭과 전력</b>을 먼저 의심한다.</p>
+
+<h2>9. 확인하는 법</h2>
+
+<p><b>엔진 쪽.</b> <code>stat GPU</code> 로 패스별 GPU 시간을 보고, <code>ProfileGPU</code> 로 한 프레임의 렌더 패스 구성을 본다. FBF 0 과 1 로 같은 장면을 찍어 패스 구성과 시간을 비교한다.</p>
+
+<p><b>기기 쪽.</b> 제조사 GPU 프로파일러로 메모리 읽기·쓰기 양을 본다 — Android GPU Inspector, Arm Performance Studio, Snapdragon Profiler, Xcode GPU 프레임 캡처. 같은 장면을 FBF 0 과 1 로 번갈아 재고, 몇 분씩 돌려 <b>발열 후 프레임</b>까지 같이 본다. GPU 시간만 보면 대역폭의 효과를 놓치기 쉽다.</p>
+
+<h2>10. 공식 문서</h2>
+
+<ul>
+<li><a href="https://dev.epicgames.com/documentation/en-us/unreal-engine/using-the-mobile-deferred-shading-mode-in-unreal-engine">Using the Mobile Deferred Shading Mode</a> — 모바일 Deferred 의 목표(GBuffer 를 타일 메모리에 두기), 타일 기반 GPU 에서의 이점, Android Vulkan Mali 기기의 제한.</li>
+<li><a href="https://dev.epicgames.com/documentation/unreal-engine/optimization-and-development-best-practices-for-mobile-projects-in-unreal-engine">Optimization and Development Best Practices for Mobile Projects</a> — 모바일 프로젝트 최적화 권장 사항.</li>
+<li><a href="https://dev.epicgames.com/documentation/en-us/unreal-engine/mobile-feature-levels-and-rendering-modes-in-unreal-engine">Mobile Feature Levels and Rendering Modes</a> — 모바일 기능 등급과 렌더링 모드.</li>
+</ul>
+
+<p class="note">공식 문서의 일부 페이지는 이전 버전 기준이라 엔진 소스(UE 5.8)와 다를 수 있다. 다르면 엔진 소스를 따른다.</p>
+
+<div class="nextprev">
+<a href="rbase-forward-deferred.html">&larr; ② Forward 와 Deferred</a>
+<a href="rbase-platforms.html">④ 플랫폼과 기능 등급 &rarr;</a>
+</div>
+
+</article>
+
+<footer class="site-foot">
+<p>이 편은 모바일 GPU 의 타일 구조와 대역폭, 모바일 Deferred 의 서브패스·멀티패스 차이를 다뤘다. 모바일 기능 등급은 ④편에 있다.</p>
+</footer>
+
+</div>
+
+<script>
+/* 모바일 타일 GPU 의 서브패스·멀티패스 — 바깥 메모리로 오가는 양을 보여 주는 모형.
+   타일 6×10, 타일 하나 처리 시간 DT, 패킷 이동 시간 TRAVEL 은 모형값이다.
+   FBF=1: 타일마다 최종 색 패킷 1개. FBF=0: 1차 GBuffer 쓰기, 2차 GBuffer 읽기 + 조명 + 최종 색. */
+function initMobileGpu(){
+  if (!window.Viz) return;
+  var btnPlay = document.getElementById('mobPlay');
+  var btnReset = document.getElementById('mobReset');
+  var fbfEl = document.getElementById('mobFbf');
+  var resEl = document.getElementById('mobRes');
+  var resOut = document.getElementById('mobResOut');
+  var fpsEl = document.getElementById('mobFps');
+  var fpsOut = document.getElementById('mobFpsOut');
+  var out = document.getElementById('mobOut');
+  var verdict = document.getElementById('mobVerdict');
+  if (!btnPlay || !btnReset || !fbfEl || !resEl || !resOut || !fpsEl || !fpsOut || !out || !verdict) return;
+
+  var COLS = 6, ROWS = 10, NT = COLS * ROWS;
+  var DT = 0.09;       // 타일 하나 처리 시간 — 모형값
+  var TRAVEL = 0.4;    // 패킷이 상자 사이를 지나는 시간 — 모형값
+
+  function fbfOn(){ return !!fbfEl.checked; }
+
+  function cell(k, val, tone){
+    return '<div class="cell"><span class="k">' + k + '</span>' +
+           '<span class="v" style="color:var(--' + tone + ')">' + val + '</span></div>';
+  }
+  function mb(b){
+    var m = b / 1e6;
+    return (m >= 100 ? m.toFixed(0) : m.toFixed(1)) + ' MB';
+  }
+  function rate(b){
+    var m = b / 1e6;
+    return m >= 1000 ? (m / 1000).toFixed(2) + ' GB/s' : m.toFixed(0) + ' MB/s';
+  }
+
+  function updateReadout(){
+    var hp = +resEl.value;
+    var wp = Math.round(hp * 9 / 20);
+    var P = wp * hp;
+    var f = +fpsEl.value;
+    var fbf = fbfOn();
+    var wr = fbf ? P * 4 : P * 24;
+    var rd = fbf ? 0 : P * 20;
+    var tot = wr + rd;
+    var ratio = (P * 44) / (P * 4);
+
+    out.innerHTML =
+      cell('해상도', wp + ' × ' + hp, 'text') +
+      cell('프레임당 쓰기', mb(wr), 'warn') +
+      cell('프레임당 읽기', fbf ? '0 MB' : mb(rd), fbf ? 'text-dim' : 'warn') +
+      cell('프레임당 합계', mb(tot), 'text') +
+      cell('초당 (' + f + ' fps)', rate(tot * f), 'accent') +
+      cell('멀티패스 ÷ 서브패스', ratio.toFixed(1) + '×', 'text-dim');
+
+    if (fbf){
+      verdict.className = 'verdict ok';
+      verdict.innerHTML = '<b>서브패스 (FBF=1)</b> — GBuffer 가 타일 메모리를 떠나지 않는다. 바깥으로 나가는 것은 타일이 끝날 때의 최종 색뿐이라, 같은 장면의 바깥 트래픽이 멀티패스의 1/11 이다(예시 계산).';
+    } else {
+      verdict.className = 'verdict';
+      verdict.innerHTML = '<b>멀티패스 (FBF=0, 엔진 기본)</b> — GBuffer 와 깊이를 바깥에 쓰고(1차), 다음 패스에서 다시 읽는다(2차). 그래서 화면을 두 바퀴 돈다.';
+    }
+  }
+
+  var v = Viz.view('cvMob', function(w){ return w < 520 ? 476 : 310; }, function(vv){
+    var ctx = vv.ctx, w = vv.w, h = vv.h, c = vv.c;
+    if (!(w > 0) || !(h > 0)) return;
+
+    var narrow = w < 520;
+    var fbf = fbfOn();
+    var scr, tm, dram;
+
+    if (!narrow){
+      var sw = (h - 62) * 9 / 20;
+      if (sw > w * 0.26) sw = w * 0.26;
+      var sh = sw * 20 / 9;
+      scr = { x: 12, y: (h - sh) / 2, w: sw, h: sh };
+      var dw = 118, dh = Math.min(h - 90, 150);
+      dram = { x: w - 12 - dw, y: (h - dh) / 2 + 2, w: dw, h: dh };
+      var mw = Math.min(160, w * 0.26), mh = 116;
+      tm = { x: (scr.x + scr.w + dram.x) / 2 - mw / 2, y: (h - mh) / 2, w: mw, h: mh };
+    } else {
+      scr = { x: (w - 101) / 2, y: 32, w: 101, h: 224 };
+      tm = { x: 12, y: 270, w: w - 24, h: 64 };
+      dram = { x: (w - 200) / 2, y: 390, w: 200, h: 62 };
+    }
+
+    function rr(b, fill, stroke, lw){
+      Viz.roundRect(ctx, b.x, b.y, b.w, b.h, 8);
+      ctx.fillStyle = fill; ctx.fill();
+      ctx.strokeStyle = stroke; ctx.lineWidth = lw || 1; ctx.stroke();
+    }
+
+    var cycle = fbf ? NT * DT : 2 * NT * DT;
+    var local = vv.t % cycle;
+    var stepIdx = Math.floor(local / DT);
+    var maxStep = fbf ? NT - 1 : 2 * NT - 1;
+    if (stepIdx > maxStep) stepIdx = maxStep;
+    if (stepIdx < 0) stepIdx = 0;
+    var frac = local / DT - stepIdx;
+    if (frac < 0) frac = 0;
+    if (frac > 1) frac = 1;
+    var pass = fbf ? 0 : Math.floor(stepIdx / NT);
+    var cur = stepIdx % NT;
+    var tw = scr.w / COLS, th = scr.h / ROWS;
+
+    // 화면(타일 격자)
+    ctx.fillStyle = c.sf;
+    ctx.fillRect(scr.x, scr.y, scr.w, scr.h);
+    for (var i = 0; i < NT; i++){
+      var col = i % COLS, row = (i - col) / COLS;
+      var tx = scr.x + col * tw, ty = scr.y + row * th;
+      var st;
+      if (i === cur) st = 'cur';
+      else if (fbf) st = i < cur ? 'final' : 'raw';
+      else if (pass === 0) st = i < cur ? 'gb' : 'raw';
+      else st = i < cur ? 'final' : 'gb';
+
+      if (st === 'gb'){ ctx.fillStyle = c.warn; ctx.globalAlpha = 0.14; }
+      else if (st === 'final'){ ctx.fillStyle = c.accent; ctx.globalAlpha = 0.16; }
+      else { ctx.fillStyle = c.sf; ctx.globalAlpha = 1; }
+      ctx.fillRect(tx + 1, ty + 1, Math.max(0, tw - 2), Math.max(0, th - 2));
+      ctx.globalAlpha = 1;
+      if (st === 'cur'){
+        ctx.fillStyle = c.accent; ctx.globalAlpha = 0.32;
+        ctx.fillRect(tx + 1, ty + 1, Math.max(0, tw - 2), Math.max(0, th - 2));
+        ctx.globalAlpha = 1;
+      }
+      ctx.strokeStyle = st === 'cur' ? c.accent : (st === 'gb' ? c.warn : (st === 'final' ? c.accent : c.line));
+      ctx.globalAlpha = st === 'raw' ? 0.5 : 0.9;
+      ctx.lineWidth = st === 'cur' ? 2 : 1;
+      ctx.strokeRect(tx + 1, ty + 1, Math.max(0, tw - 2), Math.max(0, th - 2));
+      ctx.globalAlpha = 1;
+    }
+    ctx.strokeStyle = c.line; ctx.lineWidth = 1.5;
+    ctx.strokeRect(scr.x + 0.75, scr.y + 0.75, Math.max(0, scr.w - 1.5), Math.max(0, scr.h - 1.5));
+    Viz.text(ctx, '화면 · 6×10 타일', scr.x + scr.w / 2, scr.y - 12, c.dim, 9.5, 'center');
+
+    var hp = +resEl.value;
+    var wp = Math.round(hp * 9 / 20);
+    if (narrow) Viz.text(ctx, '해상도 ' + wp + '×' + hp + ' (예시)', 12, 10, c.dim, 9, 'left');
+    else Viz.text(ctx, '해상도 ' + wp + '×' + hp + ' (예시)', w - 12, 10, c.dim, 9, 'right');
+
+    // 상자 두 개
+    rr(tm, c.sf2, c.accent, 1.2);
+    rr(dram, c.sf2, c.line, 1);
+
+    var gbOn = false, lightOn = false, status = '';
+    if (fbf){
+      gbOn = frac < 0.55;
+      lightOn = frac >= 0.55;
+      status = '서브패스 · 한 바퀴 — 타일 ' + (cur + 1) + ' / ' + NT;
+    } else if (pass === 0){
+      gbOn = frac < 0.72;
+      status = '멀티패스 1차 · GBuffer 쓰기 — 타일 ' + (cur + 1) + ' / ' + NT;
+    } else {
+      gbOn = frac < 0.42;
+      lightOn = frac >= 0.42;
+      status = '멀티패스 2차 · GBuffer 읽고 조명 — 타일 ' + (cur + 1) + ' / ' + NT;
+    }
+
+    var gbThere = fbf ? false : (cur > 0 || pass > 0);
+    var finThere = fbf ? cur > 0 : (pass === 1 && cur > 0);
+    var gbTone = gbThere ? c.warn : c.dim;
+    var finTone = finThere ? c.accent : c.dim;
+
+    if (!narrow){
+      Viz.text(ctx, '칩 안 타일 메모리', tm.x + tm.w / 2, tm.y + 16, c.text, 9.5, 'center');
+      Viz.text(ctx, '● GBuffer', tm.x + 14, tm.y + 52, gbOn ? c.accent : c.dim, 10);
+      Viz.text(ctx, '● 조명', tm.x + 14, tm.y + 79, lightOn ? c.accent : c.dim, 10);
+      Viz.text(ctx, '타일 ' + (cur + 1), tm.x + tm.w / 2, tm.y + tm.h - 14, c.dim, 9, 'center');
+
+      Viz.text(ctx, '바깥 메모리', dram.x + dram.w / 2, dram.y + 16, c.text, 9.5, 'center');
+      Viz.text(ctx, '(DRAM)', dram.x + dram.w / 2, dram.y + 32, c.dim, 9, 'center');
+      if (!fbf) Viz.text(ctx, '● GBuffer · 깊이', dram.x + dram.w / 2, dram.y + 78, gbTone, 9, 'center');
+      Viz.text(ctx, '● 최종 색', dram.x + dram.w / 2, dram.y + (fbf ? 78 : 104), finTone, 9, 'center');
+    } else {
+      Viz.text(ctx, '칩 안 타일 메모리', tm.x + tm.w / 2, tm.y + 14, c.text, 9.5, 'center');
+      Viz.text(ctx, '● GBuffer', tm.x + tm.w * 0.30, tm.y + 44, gbOn ? c.accent : c.dim, 10, 'center');
+      Viz.text(ctx, '● 조명', tm.x + tm.w * 0.70, tm.y + 44, lightOn ? c.accent : c.dim, 10, 'center');
+      Viz.text(ctx, '타일 ' + (cur + 1), tm.x + tm.w - 14, tm.y + 14, c.dim, 9, 'right');
+
+      Viz.text(ctx, '바깥 메모리 (DRAM)', dram.x + dram.w / 2, dram.y + 14, c.text, 9.5, 'center');
+      if (!fbf) Viz.text(ctx, '● GBuffer · 깊이', dram.x + dram.w * 0.30, dram.y + 44, gbTone, 9, 'center');
+      Viz.text(ctx, '● 최종 색', dram.x + dram.w * (fbf ? 0.5 : 0.72), dram.y + 44, finTone, 9, 'center');
+    }
+
+    // 패킷이 지나는 길 — 두 상자의 마주 보는 가장자리
+    function edgePoint(b, tx2, ty2){
+      var cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+      var dx = tx2 - cx, dy = ty2 - cy;
+      var s = 1e9;
+      var ax = Math.abs(dx), ay = Math.abs(dy);
+      if (ax > 1e-6) s = Math.min(s, (b.w / 2) / ax);
+      if (ay > 1e-6) s = Math.min(s, (b.h / 2) / ay);
+      if (!(s < 1e9)) s = 0;
+      return { x: cx + dx * s, y: cy + dy * s };
+    }
+    var tcx = tm.x + tm.w / 2, tcy = tm.y + tm.h / 2;
+    var dcx = dram.x + dram.w / 2, dcy = dram.y + dram.h / 2;
+    var A = edgePoint(tm, dcx, dcy);
+    var B = edgePoint(dram, tcx, tcy);
+    var vx = B.x - A.x, vy = B.y - A.y;
+    var vlen = Math.sqrt(vx * vx + vy * vy);
+    if (!(vlen > 1e-6)) return;
+    var nx = -vy / vlen, ny = vx / vlen;
+
+    function ease(p){ return p < 0.5 ? 2 * p * p : 1 - 2 * (1 - p) * (1 - p); }
+
+    function packet(p, out2, r, colr, off){
+      var e = ease(Math.max(0, Math.min(1, p)));
+      var x0 = out2 ? A.x : B.x, y0 = out2 ? A.y : B.y;
+      var x1 = out2 ? B.x : A.x, y1 = out2 ? B.y : A.y;
+      var x = x0 + (x1 - x0) * e + nx * off;
+      var y = y0 + (y1 - y0) * e + ny * off;
+      var dx = (x1 - x0) / vlen, dy = (y1 - y0) / vlen;
+
+      ctx.fillStyle = colr;
+      ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+      if (r > 4.5){
+        ctx.fillStyle = c.sf;
+        ctx.beginPath(); ctx.arc(x, y, r * 0.42, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.save();
+      ctx.translate(x + dx * (r + 4), y + dy * (r + 4));
+      ctx.rotate(Math.atan2(dy, dx));
+      ctx.fillStyle = colr;
+      ctx.beginPath();
+      ctx.moveTo(4, 0); ctx.lineTo(-1.5, -3); ctx.lineTo(-1.5, 3);
+      ctx.closePath(); ctx.fill();
+      ctx.restore();
+    }
+
+    function progressOf(ev){
+      var d = local - ev;
+      if (d < 0) return 2;      // 아직 나갈 때가 아니다 (한 바퀴 경계에서 되감지 않는다)
+      return d / TRAVEL;
+    }
+
+    for (var k = 0; k < NT; k++){
+      var off = ((k % 5) - 2) * 5;
+      var pOut = progressOf((k + 0.9) * DT);
+      if (fbf){
+        if (pOut <= 1) packet(pOut, true, 3.2, c.accent, 0);
+      } else {
+        if (pOut <= 1) packet(pOut, true, 6, c.warn, off);
+        var pIn = progressOf((NT + k) * DT);
+        if (pIn <= 1) packet(pIn, false, 6, c.warn, off);
+        var pFin = progressOf((NT + k + 0.9) * DT);
+        if (pFin <= 1) packet(pFin, true, 3.2, c.accent, 0);
+      }
+    }
+
+    Viz.text(ctx, status, w / 2, h - 12, c.dim, 9.5, 'center');
+  });
+  if (!v) return;
+
+  var reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  if (reduce) v.t = 8.4;
+  var loop = Viz.animate(v, null, { paused: reduce });
+
+  function syncBtn(){
+    var on = !!(loop && loop.playing());
+    btnPlay.textContent = on ? '일시정지' : '재생';
+    btnPlay.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+  function syncOut(){
+    var hp = +resEl.value;
+    resOut.textContent = hp + ' (가로 ' + Math.round(hp * 9 / 20) + ')';
+    fpsOut.textContent = fpsEl.value + ' fps';
+  }
+  function restart(){
+    var paused = !(loop && loop.playing());
+    v.t = paused ? (fbfOn() ? 3.0 : 8.4) : 0;
+    updateReadout();
+    v.render();
+  }
+
+  fbfEl.addEventListener('change', restart);
+  resEl.addEventListener('input', function(){ syncOut(); updateReadout(); v.render(); });
+  fpsEl.addEventListener('input', function(){ syncOut(); updateReadout(); v.render(); });
+  btnPlay.addEventListener('click', function(){
+    if (!loop) return;
+    if (loop.playing()) loop.pause(); else loop.play();
+    syncBtn();
+  });
+  btnReset.addEventListener('click', function(){ v.t = 0; v.render(); });
+
+  syncOut();
+  updateReadout();
+  v.render();
+  syncBtn();
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initMobileGpu);
+else initMobileGpu();
+</script>
+
+</body>
+</html>

@@ -185,6 +185,31 @@
 </a></li>
 </ul>
 </details>
+<details class="cat" data-cat="렌더링 기초">
+<summary><span class="chev"></span>렌더링 기초<span class="n">4</span></summary>
+<ul class="toc">
+<li><a href="pages/rbase-frame.html?v=a5086110">
+<span class="t">렌더링 기초 ① 한 프레임이 그려지는 길</span>
+<span class="s">한 프레임은 게임 스레드·렌더 스레드·GPU 가 한 칸씩 어긋나 함께 만든다. 프레임 시간, 드로우콜, 패스, 셰이더 퍼뮤테이션, 실행 중에 못 바꾸는 CVar 가 무엇이고 어디서 재는지.</span>
+<span class="tags"><span class="tag">Rendering</span><span class="tag">Basics</span><span class="tag">Profiling</span><span class="tag">DrawCall</span><span class="tag">Shader</span></span>
+</a></li>
+<li><a href="pages/rbase-forward-deferred.html?v=59b48475">
+<span class="t">렌더링 기초 ② Forward 와 Deferred — 조명을 언제 계산하나</span>
+<span class="s">Forward 는 물체를 그리면서 조명까지 계산하고, Deferred 는 재질 정보를 GBuffer 에 적어 두었다가 조명을 한 번에 계산한다. 라이트 수와 비용, GBuffer 에 무엇이 들어가나, 언제 어느 쪽을 고르나.</span>
+<span class="tags"><span class="tag">Rendering</span><span class="tag">Basics</span><span class="tag">Deferred</span><span class="tag">Forward</span><span class="tag">GBuffer</span><span class="tag">Mobile</span></span>
+</a></li>
+<li><a href="pages/rbase-mobile-gpu.html?v=7f0b7ca8">
+<span class="t">렌더링 기초 ③ 모바일 GPU — 타일, 대역폭, 서브패스와 멀티패스</span>
+<span class="s">모바일 GPU 는 화면을 타일로 나눠 칩 안의 작은 메모리에서 처리한다. 바깥 메모리로 오가는 양(대역폭)이 발열·배터리를 정한다. 모바일 Deferred 가 GBuffer 를 칩 안에 두는 서브패스와, 바깥 메모리를 왕복하는 멀티패스의 차이.</span>
+<span class="tags"><span class="tag">Rendering</span><span class="tag">Basics</span><span class="tag">Mobile</span><span class="tag">TileBasedGPU</span><span class="tag">Bandwidth</span><span class="tag">Deferred</span></span>
+</a></li>
+<li><a href="pages/rbase-platforms.html?v=554f9a0a">
+<span class="t">렌더링 기초 ④ 플랫폼과 기능 등급 — 그래픽 API, RHI, Shader Model, ES3.1</span>
+<span class="s">같은 프로젝트가 PC 에서는 Nanite·Lumen 으로, 폰에서는 모바일 렌더러로 그려지는 이유. 그래픽 API·RHI·기능 등급·셰이더 플랫폼이 무엇이고, 기기가 실행될 때 어느 길을 고르는지.</span>
+<span class="tags"><span class="tag">Rendering</span><span class="tag">Basics</span><span class="tag">RHI</span><span class="tag">Platform</span><span class="tag">Mobile</span><span class="tag">Vulkan</span><span class="tag">Metal</span></span>
+</a></li>
+</ul>
+</details>
 <details class="cat" data-cat="렌더링">
 <summary><span class="chev"></span>렌더링<span class="n">3</span></summary>
 <ul class="toc">
@@ -247,7 +272,7 @@
 </details>
 </main>
 <footer class="site-foot">
-<p>마지막 갱신 2026-11-24 &middot; 페이지 40개</p>
+<p>마지막 갱신 2026-11-30 &middot; 페이지 44개</p>
 </footer>
 </div>
 <script>

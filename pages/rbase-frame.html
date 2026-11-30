@@ -1,0 +1,554 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>렌더링 기초 ① 한 프레임이 그려지는 길</title>
+<meta name="note-title" content="렌더링 기초 ① 한 프레임이 그려지는 길">
+<meta name="note-summary" content="한 프레임은 게임 스레드·렌더 스레드·GPU 가 한 칸씩 어긋나 함께 만든다. 프레임 시간, 드로우콜, 패스, 셰이더 퍼뮤테이션, 실행 중에 못 바꾸는 CVar 가 무엇이고 어디서 재는지.">
+<meta name="note-tags" content="Rendering, Basics, Profiling, DrawCall, Shader">
+<meta name="note-order" content="1">
+<meta name="note-category" content="렌더링 기초">
+<link rel="stylesheet" href="../assets/style.css?v=440c6c87">
+<script src="../assets/viz.js?v=1f25acfe"></script>
+<style>
+.stage canvas{touch-action:none}
+.tablewrap{overflow-x:auto;margin:0 0 16px}
+.tablewrap table{margin:0}
+.tablewrap table.wide{min-width:560px}
+.tablewrap th{white-space:nowrap}
+.yn{font-family:ui-monospace,Consolas,monospace;font-size:.85rem}
+.yn.dep{color:var(--warn);font-weight:600}
+.yn.ok{color:var(--accent)}
+.note{font-size:.85rem;color:var(--text-dim);margin:8px 0 18px;line-height:1.6}
+.ctl.range{display:block}
+.ctl.range label{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:baseline}
+.ctl.range input[type="range"]{width:100%}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<p><a class="back" href="../index.html">&larr; 목차</a></p>
+
+<header class="site-head">
+<h1>렌더링 기초 ① 한 프레임이 그려지는 길</h1>
+<p>한 프레임은 게임 스레드·렌더 스레드·GPU 가 한 칸씩 어긋나 함께 만든다. 프레임 시간, 드로우콜, 패스, 셰이더 퍼뮤테이션, 실행 중에 못 바꾸는 CVar 가 무엇이고 어디서 재는지.</p>
+</header>
+
+<p class="note">시리즈: ① <b>한 프레임이 그려지는 길</b> · ② <a href="rbase-forward-deferred.html">Forward 와 Deferred</a> · ③ <a href="rbase-mobile-gpu.html">모바일 GPU</a> · ④ <a href="rbase-platforms.html">플랫폼과 기능 등급</a></p>
+
+<article>
+
+<h2>1. 장면부터 — 30 fps 가 안 나온다. 무엇이 느린가?</h2>
+
+<p>폰에서 배경이 많은 맵에 들어갔다. 캐릭터를 돌리면 화면이 뚝뚝 끊긴다. 30 fps 는 나올 줄 알았는데 그보다 낮다.</p>
+
+<p>여기서 바로 그림자를 끄고 해상도를 낮추면 절반은 헛수고다. <b>무엇이 느린지 모르면 고칠 곳을 고를 수 없다.</b> 프레임을 만드는 일꾼은 하나가 아니고, 일꾼마다 시간을 줄이는 방법이 다르다. 게임 스레드가 느려서 GPU 가 일을 기다리며 놀고 있다면, GPU 쪽을 아무리 줄여도 프레임은 그대로다.</p>
+
+<p>이 편은 프레임 하나가 그려지는 길을 따라간다. 프레임 시간을 ms 로 읽는 법(2절), 일꾼 셋의 파이프라인(3절), 드로우콜(4절)과 패스(5절), 셰이더 퍼뮤테이션(6절), 실행 중에 못 바꾸는 CVar(7절), 어디서 재는지(8절)다. 9절은 이 지식이 없을 때 깨지는 장면을 모았다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>절</th><th>무엇을 보나</th><th>답하는 질문</th></tr></thead>
+<tbody>
+<tr><td>2</td><td>프레임 시간 &mdash; fps &harr; ms</td><td>예산이 몇 ms 인가</td></tr>
+<tr><td>3</td><td>세 일꾼 &mdash; Game · Draw · GPU</td><td>어느 줄이 프레임을 정하나</td></tr>
+<tr><td>4</td><td>드로우콜</td><td>CPU 쪽이 왜 바쁜가</td></tr>
+<tr><td>5</td><td>패스</td><td>GPU 시간이 어디에 쓰이나</td></tr>
+<tr><td>6</td><td>셰이더 퍼뮤테이션</td><td>머티리얼 하나가 왜 여러 벌인가</td></tr>
+<tr><td>7</td><td>읽기 전용 CVar</td><td>콘솔에서 왜 안 바뀌나</td></tr>
+<tr><td>8</td><td>확인하는 법</td><td>무엇을 어떤 순서로 재나</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>2. 프레임 시간 — fps 보다 ms 로 생각한다</h2>
+
+<p>fps 는 1초에 몇 프레임인가다. 프레임 <b>하나</b>의 시간은 그 역수, <b>1000 &divide; fps</b> ms 다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>fps</th><th>프레임 시간</th></tr></thead>
+<tbody>
+<tr><td>120</td><td class="yn">8.3 ms</td></tr>
+<tr><td>90</td><td class="yn">11.1 ms</td></tr>
+<tr><td>60</td><td class="yn">16.7 ms</td></tr>
+<tr><td>45</td><td class="yn">22.2 ms</td></tr>
+<tr><td>30</td><td class="yn">33.3 ms</td></tr>
+<tr><td>24</td><td class="yn">41.7 ms</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>이 표가 말하는 것은 하나다. <b>fps 가 높을수록 1 ms 의 무게가 커진다.</b> 30 fps 에서 1 ms 는 3% 지만 120 fps 에서 1 ms 는 12% 다. 그래서 "5 fps 더" 같은 목표는 ms 로 바꿔야 감이 잡힌다 &mdash; 30 &rarr; 35 fps 는 33.3 &rarr; 28.6 ms, 즉 <b>4.7 ms</b> 를 줄이는 일이다.</p>
+
+<p><b>ms 로 생각해야 하는 이유는 더하기 때문이다.</b> 병목 줄이 10 ms 면 100 fps 다. 그 줄에 2 ms 짜리 기능을 하나 더하면 12 ms 가 되어 83 fps 가 된다. 기능마다 "몇 ms" 를 알고 있으면 프레임 예산을 셈할 수 있다.</p>
+
+<p class="note">프레임 시간은 여러 줄의 합이 아니라 가장 긴 줄이 정한다(3절). 위 셈은 병목 줄 하나에 기능을 더하는 경우다. 30 fps = 33.3 ms, 60 fps = 16.7 ms 는 1000 &divide; fps 의 산수다.</p>
+
+<h2>3. 세 일꾼 — 게임 스레드, 렌더 스레드, GPU</h2>
+
+<p>프레임 하나는 일꾼 셋이 나눠 만든다. <b>동시에</b> 일하지만, 같은 프레임을 동시에 만지는 것이 아니라 <b>한 칸씩 어긋나</b> 서로 다른 프레임을 맡는다.</p>
+
+<div class="tablewrap">
+<table class="wide">
+<thead><tr><th>일꾼</th><th><code>stat unit</code> 줄</th><th>하는 일</th></tr></thead>
+<tbody>
+<tr><td><b>게임 스레드</b></td><td><code>Game</code></td><td>게임 로직·물리·애니메이션 갱신. 이번 프레임에 세상이 어떻게 변했는지 정한다</td></tr>
+<tr><td><b>렌더 스레드</b></td><td><code>Draw</code></td><td>무엇을 그릴지 정하고 GPU 명령(드로우콜)을 만든다</td></tr>
+<tr><td><b>RHI 스레드</b></td><td><code>RHIT</code></td><td>만들어진 명령을 그래픽 API(D3D·Vulkan·Metal) 호출로 넘긴다</td></tr>
+<tr><td><b>GPU</b></td><td><code>GPU</code></td><td>넘겨받은 명령을 실제로 실행해 픽셀을 그린다</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>게임 스레드가 프레임 N+2 를 시뮬레이션하는 동안, 렌더 스레드는 프레임 N+1 의 명령을 만들고, GPU 는 프레임 N 을 그리고 있다. 그래서 <b>프레임 시간은 셋의 합이 아니라 가장 긴 것에 가깝다.</b> 짧은 줄이 일을 마치고 남는 시간은 다음 프레임을 기다리는 <b>대기</b>가 된다.</p>
+
+<p>이 구조가 중요한 이유는 <b>병목마다 줄이는 방법이 다르기</b> 때문이다. Game 이 길면 게임 로직·틱을, Draw 가 길면 드로우콜을, GPU 가 길면 삼각형·픽셀·셰이더를 줄여야 한다. 가장 긴 줄이 아닌 곳을 줄이면 프레임은 거의 그대로다.</p>
+
+<h3>그림 — 세 일꾼이 프레임을 넘겨받는 모습</h3>
+
+<p><b>무엇을 보고 있나.</b> 가로축이 시간(ms)인 3층 작업대다. 같은 프레임이 Game 줄 &rarr; Draw 줄 &rarr; GPU 줄로 한 칸씩 늦게 내려간다. 프레임 N 을 GPU 가 그리고 있을 때, Draw 는 N+1 을 준비하고 Game 은 N+2 를 시뮬레이션한다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>그림의 요소</th><th>무엇인가</th></tr></thead>
+<tbody>
+<tr><td><b>세 줄</b></td><td>Game = 게임 스레드, Draw = 렌더 스레드, GPU = 그래픽 카드</td></tr>
+<tr><td><b>색 있는 블록</b></td><td>그 줄이 그 프레임을 처리한 시간. <b>블록 길이 = 그 줄의 ms</b></td></tr>
+<tr><td><b>블록의 숫자</b></td><td>프레임 번호. 블록이 좁으면 옆 빈 칸에 적는다. 같은 번호가 한 줄씩 내려가며 늦게 나타난다</td></tr>
+<tr><td><b>세로 점선</b></td><td>프레임 경계. 한 칸 = 한 프레임(Frame ms) 간격이다</td></tr>
+<tr><td><b>빗금 친 빈 칸</b></td><td>대기. 그 프레임에서 이 줄이 할 일을 끝내고 <b>다른 줄을 기다리는</b> 시간이다</td></tr>
+<tr><td><b>강조된 줄</b></td><td>가장 긴 줄 = 병목. 프레임 시간은 이 줄이 정한다</td></tr>
+</tbody>
+</table>
+</div>
+
+<p class="small">그림은 RHI 스레드(<code>RHIT</code>)를 Draw 줄에 합쳐 세 줄로 단순화했다. 세로 점선은 vsync 경계가 아니라 프레임이 시작하는 지점이다.</p>
+
+<p><b>무엇을 보면 되나.</b> 자기 칸을 블록으로 다 채우는 줄이 병목이다. 나머지 줄은 블록 뒤에 빗금이 남는다 &mdash; 일을 마치고 다음 프레임을 기다리는 시간이다. 슬라이더로 드로우콜을 올리면 Draw 블록이 길어지고, 삼각형을 올리면 GPU 블록이 길어진다. <b>Frame 은 셋 중 가장 긴 블록이 정한다</b> &mdash; 세 줄의 합이 아니다.</p>
+
+<div class="panel">
+  <div class="ctl">
+    <button type="button" id="frPlay" aria-pressed="true">일시정지</button>
+    <button type="button" id="frReset">처음으로</button>
+  </div>
+  <div class="ctl range">
+    <label for="frDraws"><code>Draws (stat RHI)</code> <span class="val" id="frDrawsV">3000</span></label>
+    <input type="range" id="frDraws" min="200" max="20000" step="100" value="3000">
+  </div>
+  <div class="ctl range">
+    <label for="frPrims"><code>Primitives (stat RHI)</code> <span class="small">백만 단위</span> <span class="val" id="frPrimsV">3.0</span></label>
+    <input type="range" id="frPrims" min="0.5" max="20" step="0.5" value="3">
+  </div>
+  <div class="ctl range">
+    <label for="frGame"><code>Game (ms)</code> <span class="val" id="frGameV">8</span></label>
+    <input type="range" id="frGame" min="2" max="30" step="1" value="8">
+  </div>
+  <div class="stage" data-sim><canvas id="cvFrame" aria-label="Game, Draw, GPU 세 줄이 프레임을 한 칸씩 어긋나 처리하는 모습. 블록 길이는 각 줄의 ms, 빗금은 대기 시간이다."></canvas></div>
+  <div class="readout" id="frOut"></div>
+  <p class="verdict" id="frVerdict"></p>
+</div>
+
+<p class="try"><b>해 볼 것.</b> <code>Draws (stat RHI)</code> 를 <b>20000</b> 까지 올려 보라. Draw 줄이 병목이 되고 Game·GPU 줄 뒤에 빗금(대기)이 길게 생긴다. 이 상태에서 <code>Primitives (stat RHI)</code> 를 <b>0.5</b> 로 내려도 <b>Frame 은 그대로다</b> &mdash; GPU 블록만 짧아지고 병목은 Draw 에 남아 있기 때문이다. 되돌리고 이번엔 <code>Game (ms)</code> 를 <b>30</b> 으로 올려 보라. 병목이 Game 으로 옮겨 간다.</p>
+
+<p class="small">계수는 개념을 보이기 위한 예시값이다. 실제 비용은 기기·장면마다 다르다.</p>
+
+<h2>4. 드로우콜 — CPU 가 GPU 에 보내는 주문 한 번</h2>
+
+<p><b>드로우콜</b>은 CPU 가 GPU 에 "이 메시를 이 머티리얼로 그려라" 하고 보내는 명령 한 번이다. 드로우콜 수는 화면에 보이는 오브젝트 수와 다르다. <b>한 오브젝트가 여러 번 그려지기 때문</b>이다.</p>
+
+<ul>
+<li><b>머티리얼 슬롯(섹션)마다</b> &mdash; 스태틱 메시의 섹션마다 메시 배치가 따로 만들어지고 패스마다 따로 그려진다. 슬롯이 3개인 메시는 한 패스에서 보통 <b>드로우콜 3번</b>이다</li>
+<li><b>패스마다</b> &mdash; 그림자를 드리우는 메시는 그림자 깊이 패스에서 한 번 더 그려진다(5절). 같은 메시가 한 프레임에 두 번 이상 그려질 수 있다</li>
+<li><b>배치마다</b> &mdash; 같은 메시를 1000번 따로 배치하면 1000번이다. 인스턴싱으로 묶지 않는 한 줄지 않는다</li>
+</ul>
+
+<p>드로우콜이 많아지면 <b>렌더 스레드(<code>Draw</code>)</b> 와 명령을 넘기는 <code>RHIT</code> 가 바빠진다. 반대로 삼각형이 많아지면 <b>GPU</b> 가 바빠진다. 둘은 다른 줄이라, 어느 쪽이 늘었는지에 따라 줄일 대상이 달라진다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>늘어난 것</th><th>바빠지는 줄</th><th>왜</th></tr></thead>
+<tbody>
+<tr><td>드로우콜 수</td><td><code>Draw</code> · <code>RHIT</code></td><td>명령을 만들고 그래픽 API 로 넘기는 일이 CPU 쪽이다</td></tr>
+<tr><td>삼각형·픽셀</td><td><code>GPU</code></td><td>래스터화·셰이딩은 GPU 가 한다</td></tr>
+<tr><td>게임 로직·물리·애니메이션</td><td><code>Game</code></td><td>시뮬레이션은 게임 스레드가 한다</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>상황 시나리오.</b> 같은 바위 메시를 숲에 500개 따로 배치했다. 카메라에 100개가 보이면 한 패스에서 드로우콜도 100번이다. 같은 메시·같은 머티리얼이라면 <b>인스턴싱으로 묶어</b> 한 번에 보낼 수 있다.</p>
+
+<p><b>해결 방향은 두 갈래다.</b> 드로우콜이 많으면 인스턴싱으로 묶는다. 삼각형·픽셀이 많으면 LOD 와 컬링으로 아예 줄인다 &mdash; 자세한 방법은 <a href="opt-lod.html">LOD</a> 편과 <a href="opt-culling.html">컬링</a> 편에 있다.</p>
+
+<p>주의할 점은 <b>드로우콜과 삼각형이 다른 줄을 움직인다</b>는 것이다. 드로우콜이 적어도 GPU 가 느릴 수 있고, 그 반대도 된다. <code>stat RHI</code> 의 <code>Draws</code> 가 큰지 <code>Primitives</code> 가 큰지로 갈라 본다(8절).</p>
+
+<h2>5. 패스 — GPU 가 한 프레임에 하는 작업 단위</h2>
+
+<p>GPU 는 장면을 한 번에 그리지 않는다. 목적이 다른 <b>패스(pass)</b> 로 나눠 여러 번 훑는다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>패스</th><th>하는 일</th></tr></thead>
+<tbody>
+<tr><td><b>깊이 프리패스</b></td><td>색 없이 깊이만 먼저 써 둔다. 뒤에 가려질 픽셀의 셰이딩을 건너뛰기 위해서다</td></tr>
+<tr><td><b>그림자 깊이 패스</b></td><td>광원 쪽 시점에서 장면을 한 번 더 그려 그림자 지도를 만든다</td></tr>
+<tr><td><b>베이스 패스</b></td><td>보이는 픽셀의 재질 값을 계산한다</td></tr>
+<tr><td><b>조명 패스</b></td><td>재질 값과 빛을 합쳐 색을 정한다</td></tr>
+<tr><td><b>반투명 패스</b></td><td>뒤가 비치는 물체를 뒤에서 앞으로 그린다</td></tr>
+<tr><td><b>후처리</b></td><td>화면 전체에 블룸·톤매핑 같은 처리를 한다</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>그림자를 드리우는 메시는 그림자 깊이 패스에서 한 번 더 그려진다.</b> 4절의 드로우콜이 패스마다 따로 세어지는 이유가 이것이다. 같은 바위 하나가 베이스 패스에서 1번, 그림자 패스에서 1번이면 한 프레임에 드로우콜 2번이다.</p>
+
+<p><b>어떻게 쓰나.</b> <code>stat GPU</code> 로 패스별 시간을 보고, <code>ProfileGPU</code> 로 한 프레임의 패스 타임라인을 연다. 어느 패스가 긴지 알면 줄일 대상이 정해진다 &mdash; 그림자 패스가 길면 그림자 거리·캐스터, 베이스 패스가 길면 셰이더 복잡도, 반투명이 길면 겹침(overdraw)이다.</p>
+
+<p><b>상황 시나리오.</b> "밤 맵에서만 프레임이 떨어진다." 낮 맵과 밤 맵의 차이가 조명·그림자라면, <code>stat GPU</code> 에서 그림자·조명 관련 패스가 길게 나온다. 이때 삼각형을 줄이는 것보다 그림자 쪽을 먼저 보는 것이 맞다.</p>
+
+<h2>6. 셰이더와 퍼뮤테이션 — 머티리얼 하나가 여러 벌로 컴파일된다</h2>
+
+<p>머티리얼은 노드 그래프지만, GPU 가 실행하는 것은 <b>셰이더 프로그램</b>이다. 문제는 머티리얼 하나가 프로그램 <b>한 벌이 아니라는 것</b>이다. 기능 조합마다 한 벌씩, <b>퍼뮤테이션(permutation)</b> 이라는 여러 벌로 컴파일된다.</p>
+
+<p>같은 머티리얼이라도 이런 조합이 각각 다른 프로그램이다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>조합</th><th>왜 따로 컴파일되나</th></tr></thead>
+<tbody>
+<tr><td>스태틱 메시용 / 스켈레탈 메시용</td><td>정점 처리에 본 스키닝이 들어가느냐가 다르다</td></tr>
+<tr><td>베이스 패스용 / 그림자 깊이 패스용</td><td>색을 계산하느냐, 깊이만 쓰느냐가 다르다</td></tr>
+<tr><td>머티리얼의 기능 스위치 조합</td><td>그림자 받기·안개·디테일 기능 등을 켜고 끈 조합마다</td></tr>
+<tr><td>플랫폼·셰이더 모델</td><td>대상 GPU 와 그래픽 API 가 다르다</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>언제 문제가 되나.</b> 프로젝트 설정에서 기능을 켜면 그 기능의 조합이 <b>전부</b> 컴파일 대상이 된다. 퍼뮤테이션이 늘면 <b>쿡 시간과 셰이더 용량</b>이 늘어난다. 그래서 기능을 켜고 끄는 비용은 실행 중 프레임이 아니라 <b>빌드·쿡</b>에서 먼저 낸다.</p>
+
+<p><b>상황 시나리오.</b> 프로젝트 설정에서 기능 하나를 켰더니 쿡 시간이 크게 늘었다. 그 기능이 머티리얼 퍼뮤테이션을 여러 벌 더 만들었기 때문이다. 이 구조가 7절의 읽기 전용 CVar 를 만든다 &mdash; 어떤 퍼뮤테이션을 만들지 정하는 스위치는 실행 중에 바꿀 수 없다.</p>
+
+<h2>7. 실행 중에 못 바꾸는 CVar — 읽기 전용</h2>
+
+<p>콘솔 CVar 중에는 <code>ECVF_ReadOnly</code> 가 붙은 것이 있다. 엔진 주석 그대로 <b>"콘솔에서 사용자가 바꿀 수 없다. C++ 이나 ini 로는 바꿀 수 있다."</b></p>
+
+<p><b>왜 못 바꾸나.</b> 6절의 퍼뮤테이션을 고르는 CVar 가 여기 해당한다. 쿡할 때 어떤 셰이더를 만들지 이미 정해졌기 때문에, 실행 중에 값이 바뀌면 그 조합의 셰이더가 패키지에 없을 수 있다. 그래서 엔진이 콘솔 변경을 막아 두었고 <b>ini 에 적고 다시 띄우는</b> 방식만 된다.</p>
+
+<p>예: <code>r.Mobile.ShadingPath</code>(기본 1 = Deferred), <code>r.Substrate</code>(기본 0). 둘 다 <code>ECVF_ReadOnly</code> 다.</p>
+
+<pre><code>; DefaultEngine.ini
+[/Script/Engine.RendererSettings]
+r.Mobile.ShadingPath=1
+r.Substrate=0</code></pre>
+
+<p><b>깨지는 장면.</b> 게임을 띄운 채 콘솔에 <code>r.Substrate 1</code> 을 친다. 값이 바뀌지 않는다 &mdash; 읽기 전용이라 콘솔이 변경을 받지 않는다. "콘솔에 쳤는데 안 바뀐다" 는 대부분 이 부류다. ini 에 넣고 다시 띄우거나, 쿡을 다시 해야 한다.</p>
+
+<p><b>플랫폼마다 다를 수 있다.</b> 일부 값은 <code>FShaderPlatformCachedIniValue</code> 로 <b>셰이더 플랫폼별 ini 값을 따로 읽는다</b>. 같은 CVar 라도 플랫폼마다 값이 다를 수 있다는 뜻이다. "PC 에서는 이렇게 도는데 폰 빌드에서는 다르게 돈다" 면 이 층을 의심한다. ini 우선순위와 Device Profile 은 <a href="opt-scalability-config.html">품질 단계와 ini 순서</a> 편에 정리되어 있다.</p>
+
+<h2>8. 확인하는 법 — 어디를 재야 하나</h2>
+
+<p><b>순서가 있다.</b> 먼저 프레임 전체를 재고(<code>stat unit</code>), 가장 긴 줄을 찾은 다음, 그 줄에 맞는 도구로 들어간다.</p>
+
+<div class="tablewrap">
+<table class="wide">
+<thead><tr><th>명령</th><th>무엇에 답하나</th></tr></thead>
+<tbody>
+<tr><td><code>stat unit</code></td><td><code>Frame</code> · <code>Game</code> · <code>Draw</code> · <code>GPU</code> · <code>RHIT</code> · <code>DynRes</code> 줄. 지금 프레임이 어느 줄에서 막히는지. <code>DynRes</code> 는 동적 해상도(Dynamic Resolution) 관련 줄이다</td></tr>
+<tr><td><code>stat unitgraph</code></td><td>같은 값을 시간에 따른 그래프로. 순간적인 튐인지 지속적인 병목인지 구분한다</td></tr>
+<tr><td><code>stat RHI</code></td><td><code>Draws</code> · <code>Dispatches</code> · <code>Primitives</code> 카운터. 드로우콜·디스패치·삼각형 수</td></tr>
+<tr><td><code>stat GPU</code></td><td>GPU 패스별 시간</td></tr>
+<tr><td><code>ProfileGPU</code></td><td>엔진 GPU 프로파일러. 한 프레임의 패스 타임라인을 뜯어본다</td></tr>
+</tbody>
+</table>
+</div>
+
+<pre><code>stat unit          → Frame / Game / Draw / GPU / RHIT 중 가장 긴 줄 찾기
+  Draw 가 가장 길다  → stat RHI 로 Draws · Primitives 확인
+  GPU 가 가장 길다   → stat GPU · ProfileGPU 로 패스별 확인
+  Game 이 가장 길다  → 게임 로직·틱 쪽 (이 페이지 범위 밖)</code></pre>
+
+<p class="note"><b>재는 곳을 조심한다.</b> 공식 문서는 <b>디버그가 아닌 빌드</b>에서 <code>stat unit</code> 을 치라고 한다. 에디터에는 에디터 오버헤드가 섞여 있어 같은 장면도 수치가 다르다. 이 글은 UE 5.8 의 소스와 공식 문서를 기준으로 한다 &mdash; 공식 문서의 일부 페이지는 이전 버전 기준이라 엔진 5.8 과 다를 수 있다.</p>
+
+<h2>9. 깨지는 장면 모음</h2>
+
+<h3>(1) GPU 만 보고 최적화했는데 Draw 가 병목</h3>
+<p>이 페이지 시뮬레이션의 예시 모형에서 <code>Draws</code> 20000 이면 Draw 81.5 ms, GPU 22.5 ms 다. 프레임은 81.5 ms &mdash; Draw 가 정한다. 여기서 삼각형을 3백만에서 0.5백만으로 줄이면 GPU 는 18.8 ms 가 되지만 <b>프레임은 81.5 ms 그대로</b>다. GPU 만 보고 있었다면 "최적화가 안 먹는다" 고 느낀다. 병목이 아닌 줄을 줄이면 프레임은 거의 그대로다.</p>
+
+<h3>(2) 에디터에서 잰 수치를 믿는다</h3>
+<p>에디터에서 <code>stat unit</code> 으로 잰 값은 그대로 목표가 될 수 없다. 공식 문서는 디버그가 아닌 빌드에서 재라고 한다. 에디터·디버그 빌드의 오버헤드가 섞이면 실제 기기와 다른 숫자가 나온다.</p>
+
+<h3>(3) 읽기 전용 CVar 를 콘솔에서 바꾼다</h3>
+<p><code>r.Substrate</code> 나 <code>r.Mobile.ShadingPath</code> 를 콘솔에 쳐도 바뀌지 않는다. 퍼뮤테이션을 고르는 값이라 쿡할 때 정해진다. ini 에 적고 다시 띄운다.</p>
+
+<h3>(4) GPU 시간의 대기 시간을 병목으로 읽는다</h3>
+<p>GPU 시간에는 다른 일을 기다린 시간(idle)이 들어 있다. 공식 문서는 <b>GPU 가 확실히 가장 길 때만</b> GPU 병목으로 보라고 한다. GPU 가 조금 길다고 바로 GPU 최적화로 가면 CPU 쪽 병목을 놓친다. <code>stat unit</code> 에서 격차가 뚜렷할 때만 GPU 로 좁힌다.</p>
+
+<h2>10. 공식 문서</h2>
+
+<ul>
+<li><a href="https://dev.epicgames.com/documentation/unreal-engine/stat-commands-in-unreal-engine">Stat Commands</a> &mdash; <code>stat unit</code> 의 줄 설명과 <code>stat unitgraph</code>·<code>stat GPU</code> 등 명령 목록</li>
+<li><a href="https://dev.epicgames.com/documentation/unreal-engine/graphics-programming-overview-for-unreal-engine">Graphics Programming Overview</a> &mdash; 게임·렌더·RHI 스레드 구조와 병목 판단</li>
+<li><a href="https://dev.epicgames.com/documentation/unreal-engine/introduction-to-performance-profiling-and-configuration-in-unreal-engine">Introduction to Performance Profiling and Configuration</a> &mdash; 프로파일링 입문</li>
+<li><a href="https://dev.epicgames.com/documentation/en-us/unreal-engine/unreal-engine-stats-system-overview">Stats System Overview</a> &mdash; stats 시스템 개요</li>
+</ul>
+
+<div class="nextprev">
+<a href="rbase-forward-deferred.html">② Forward 와 Deferred &rarr;</a>
+</div>
+
+</article>
+
+<footer class="site-foot">
+<p>이 편은 한 프레임이 만들어지는 길과 재는 도구를 정리했다. 다음 편은 이 프레임을 그리는 방식, Forward 와 Deferred 다.</p>
+</footer>
+
+</div>
+
+<script>
+/* 프레임 파이프라인 — Draws·Primitives·Game 세 값으로 세 줄의 ms 를 계산한다.
+   예시 모형: Draw  = 1.5 + Draws × 0.004
+              GPU   = 2 + Primitives(백만) × 1.5 + Draws × 0.0008
+              Frame = max(Game, Draw, GPU)
+   실제 비용은 기기·장면마다 다르다. 계수는 개념 설명용 예시값이다. */
+function initFrame(){
+  if (!window.Viz) return;
+  var btnPlay = document.getElementById('frPlay');
+  var btnReset = document.getElementById('frReset');
+  var out = document.getElementById('frOut');
+  var verdict = document.getElementById('frVerdict');
+  var drawsEl = document.getElementById('frDraws');
+  var primsEl = document.getElementById('frPrims');
+  var gameEl = document.getElementById('frGame');
+  if (!btnPlay || !btnReset || !out || !verdict || !drawsEl || !primsEl || !gameEl) return;
+
+  var SEC_PER_COL = 1.1;        // 한 프레임 칸이 흘러가는 데 걸리는 화면 시간(초)
+  var STATE = { draws: +drawsEl.value, prims: +primsEl.value, game: +gameEl.value };
+
+  function model(){
+    var drawMs = 1.5 + STATE.draws * 0.004;
+    var gpuMs = 2 + STATE.prims * 1.5 + STATE.draws * 0.0008;
+    var gameMs = STATE.game;
+    var frameMs = Math.max(gameMs, drawMs, gpuMs);
+    var b = 0, best = gameMs;
+    if (drawMs > best){ b = 1; best = drawMs; }
+    if (gpuMs > best){ b = 2; }
+    return { game: gameMs, draw: drawMs, gpu: gpuMs, frame: frameMs, bottleneck: b };
+  }
+
+  function cell(k, val, tone, extra){
+    return '<div class="cell' + (extra || '') + '"><span class="k">' + k + '</span>' +
+           '<span class="v" style="color:var(--' + tone + ')">' + val + '</span></div>';
+  }
+
+  var LANE_NAMES = ['Game', 'Draw', 'GPU'];
+  var LANE_WORDS = ['Game(게임 스레드)가', 'Draw(렌더 스레드)가', 'GPU 가'];
+  var LANE_WORK = ['게임 로직·물리·애니메이션을', '드로우콜을', '삼각형·픽셀·셰이더를'];
+
+  function update(){
+    var m = model();
+    var fps = 1000 / Math.max(1e-6, m.frame);
+    var over = m.frame > 33.3;
+    out.innerHTML =
+      cell('Game', m.game.toFixed(1) + ' ms', 'text') +
+      cell('Draw', m.draw.toFixed(1) + ' ms', 'text') +
+      cell('GPU', m.gpu.toFixed(1) + ' ms', 'text') +
+      cell('Frame', m.frame.toFixed(1) + ' ms', over ? 'warn' : 'text', over ? ' over' : '') +
+      cell('fps', String(Math.round(fps)), over ? 'warn' : 'text', over ? ' over' : '') +
+      cell('병목', LANE_NAMES[m.bottleneck], 'accent');
+
+    var msg = LANE_WORDS[m.bottleneck] + ' 가장 길어 프레임을 정한다. 이 상태에서는 ' +
+              LANE_WORK[(m.bottleneck + 1) % 3] + ' 줄여도 fps 가 그대로다.';
+    if (over) msg += ' 프레임이 33.3 ms(30 fps)를 넘었다.';
+    verdict.className = 'verdict' + (over ? ' bad' : ' ok');
+    verdict.textContent = msg;
+  }
+
+  function syncLabels(){
+    document.getElementById('frDrawsV').textContent = String(STATE.draws);
+    document.getElementById('frPrimsV').textContent = STATE.prims.toFixed(1);
+    document.getElementById('frGameV').textContent = String(STATE.game);
+  }
+
+  var v = Viz.view('cvFrame', function(w){ return w < 520 ? 300 : 250; }, function(v){
+    var ctx = v.ctx, w = v.w, h = v.h, c = v.c;
+    if (!(w > 0) || !(h > 0)) return;
+    var m = model();
+    var compact = w < 520;
+    var x0 = compact ? 42 : 50;
+    var x1 = w - 10;
+    var y0 = compact ? 50 : 40;
+    var axisH = 24;
+    var gap = 7;
+    var laneH = (h - y0 - axisH - gap * 2) / 3;
+    if (!(laneH > 8) || !(x1 - x0 > 40)) return;
+
+    var NCOLS = compact ? 4 : 5;
+    var colW = (x1 - x0) / NCOLS;
+    var idleMin = compact ? 20 : 28;            // '대기' 라벨을 넣을 만한 빈 칸 폭
+    var ph = v.t / SEC_PER_COL;               // 지금 몇 번째 칸이 왼쪽 끝에 있는지
+    var cFrom = Math.floor(ph) - 1;
+    var cLast = cFrom + NCOLS + 2;
+    var lanes = [m.game, m.draw, m.gpu];
+    var y1 = y0 + laneH * 3 + gap * 2;
+
+    Viz.text(ctx, compact ? '프레임이 한 칸씩 늦게 흐른다'
+                          : '같은 프레임이 Game → Draw → GPU 로 한 칸씩 늦게 처리된다',
+             x0, 14, c.dim, compact ? 9 : 10);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x0, y0 - 10, x1 - x0, (y1 + 10) - (y0 - 10));
+    ctx.clip();
+
+    // 한 칸 걸러 옅은 배경 — 프레임 칸이 눈에 보이게
+    for (var cix = cFrom; cix <= cLast; cix++){
+      if (((cix % 2) + 2) % 2 !== 0) continue;
+      var bx0 = x0 + (cix - ph) * colW;
+      if (bx0 > x1 || bx0 + colW < x0) continue;
+      ctx.globalAlpha = 0.35;
+      ctx.fillStyle = c.sf2;
+      ctx.fillRect(bx0, y0 - 6, colW, y1 - y0 + 8);
+      ctx.globalAlpha = 1;
+    }
+
+    // 프레임 경계 세로 점선
+    for (var ci = cFrom; ci <= cLast; ci++){
+      var lx = x0 + (ci - ph) * colW;
+      if (lx < x0 || lx > x1) continue;
+      ctx.strokeStyle = c.line; ctx.lineWidth = 1; ctx.setLineDash([3, 4]);
+      ctx.beginPath(); ctx.moveTo(lx, y0 - 6); ctx.lineTo(lx, y1 + 2); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // 세 줄의 블록과 대기
+    for (var L = 0; L < 3; L++){
+      var ly = y0 + L * (laneH + gap);
+      var bh = laneH - 6;
+      var by = ly + 3;
+      var frac = lanes[L] / Math.max(1e-6, m.frame);
+      if (frac > 1) frac = 1;
+      if (frac < 0.03) frac = 0.03;
+      var isB = (L === m.bottleneck);
+
+      for (var f = cFrom; f <= cLast; f++){
+        var cx = x0 + (f - ph) * colW;
+        if (cx > x1 || cx + colW < x0) continue;
+        var n = f + (2 - L);
+        if (n < 0) continue;                    // 0번 프레임 이전은 그리지 않는다
+
+        var bx = cx + 2;
+        var bw = Math.max(3, (colW - 4) * frac);
+        var ix = bx + bw;
+        var iw = (cx + colW - 2) - ix;
+
+        // 대기 — 빗금
+        if (iw > 1.5){
+          ctx.globalAlpha = 0.5;
+          ctx.fillStyle = c.sf2;
+          ctx.fillRect(ix, by, iw, bh);
+          ctx.globalAlpha = 1;
+          ctx.save();
+          ctx.beginPath(); ctx.rect(ix, by, iw, bh); ctx.clip();
+          ctx.strokeStyle = c.line; ctx.lineWidth = 1;
+          var step = 8;
+          var hn = Math.ceil((iw + bh) / step);
+          if (hn > 60) hn = 60;
+          for (var k = 0; k < hn; k++){
+            var sx = ix - bh + k * step;
+            ctx.beginPath(); ctx.moveTo(sx, by + bh); ctx.lineTo(sx + bh, by); ctx.stroke();
+          }
+          ctx.restore();
+          if (bw >= 22 && iw > idleMin && bh >= 14){
+            Viz.text(ctx, '대기', ix + iw / 2, by + bh / 2, c.dim, 9, 'center');
+          }
+        }
+
+        // 블록 — 병목 줄은 accent 로 강조
+        Viz.roundRect(ctx, bx, by, bw, bh, 4);
+        if (isB){
+          ctx.globalAlpha = 0.22;
+          ctx.fillStyle = c.accent;
+          ctx.fill();
+          ctx.globalAlpha = 1;
+          ctx.lineWidth = 1.6; ctx.strokeStyle = c.accent;
+        } else {
+          ctx.fillStyle = c.sf2;
+          ctx.fill();
+          ctx.lineWidth = 1; ctx.strokeStyle = c.line;
+        }
+        ctx.stroke();
+
+        if (bh >= 12){
+          if (bw >= 22){
+            Viz.text(ctx, String(n), bx + bw / 2, by + bh / 2, isB ? c.accent : c.dim, 9, 'center');
+          } else if (iw > 26){
+            // 블록이 좁으면 번호를 블록 옆 빈 칸에 둔다
+            Viz.text(ctx, String(n), ix + 3, by + bh / 2, c.dim, 9, 'left');
+          }
+        }
+      }
+    }
+
+    ctx.restore();
+
+    // 줄 이름과 그 줄의 ms
+    for (var LL = 0; LL < 3; LL++){
+      var lyy = y0 + LL * (laneH + gap) + laneH / 2;
+      var isBL = (LL === m.bottleneck);
+      Viz.text(ctx, LANE_NAMES[LL], x0 - 8, lyy - 6, isBL ? c.accent : c.text, compact ? 9.5 : 10, 'right');
+      Viz.text(ctx, lanes[LL].toFixed(1) + 'ms', x0 - 8, lyy + 8, isBL ? c.accent : c.dim, 9, 'right');
+    }
+
+    // 시간축
+    var yAx = h - 10;
+    ctx.strokeStyle = c.line; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(x0, yAx); ctx.lineTo(x1 - 10, yAx); ctx.stroke();
+    Viz.arrow(ctx, x1 - 22, yAx, x1 - 2, yAx, c.line, 1);
+    Viz.text(ctx, compact ? '시간 →' : '시간 (세로 점선 = 프레임 경계)', x0, yAx - 9, c.dim, 9);
+  });
+  if (!v) return;
+
+  var reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  var START_T = SEC_PER_COL * 2.4;            // 처음부터 각 줄에 블록이 보이도록 조금 흘려 둔다
+  v.t = START_T;
+  var loop = Viz.animate(v, null, { paused: reduce });
+
+  function syncBtn(){
+    var on = !!(loop && loop.playing());
+    btnPlay.textContent = on ? '일시정지' : '재생';
+    btnPlay.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+  function onInput(){
+    STATE.draws = +drawsEl.value;
+    STATE.prims = +primsEl.value;
+    STATE.game = +gameEl.value;
+    syncLabels();
+    update();
+    v.render();
+  }
+  drawsEl.addEventListener('input', onInput);
+  primsEl.addEventListener('input', onInput);
+  gameEl.addEventListener('input', onInput);
+  btnPlay.addEventListener('click', function(){
+    if (!loop) return;
+    if (loop.playing()) loop.pause(); else loop.play();
+    syncBtn();
+  });
+  btnReset.addEventListener('click', function(){
+    v.t = START_T;
+    v.render();
+  });
+
+  syncLabels();
+  update();
+  v.render();
+  syncBtn();
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initFrame);
+else initFrame();
+</script>
+
+</body>
+</html>

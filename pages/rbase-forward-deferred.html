@@ -1,0 +1,577 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>렌더링 기초 ② Forward 와 Deferred — 조명을 언제 계산하나</title>
+<meta name="note-title" content="렌더링 기초 ② Forward 와 Deferred — 조명을 언제 계산하나">
+<meta name="note-summary" content="Forward 는 물체를 그리면서 조명까지 계산하고, Deferred 는 재질 정보를 GBuffer 에 적어 두었다가 조명을 한 번에 계산한다. 라이트 수와 비용, GBuffer 에 무엇이 들어가나, 언제 어느 쪽을 고르나.">
+<meta name="note-tags" content="Rendering, Basics, Deferred, Forward, GBuffer, Mobile">
+<meta name="note-order" content="2">
+<meta name="note-category" content="렌더링 기초">
+<link rel="stylesheet" href="../assets/style.css?v=440c6c87">
+<script src="../assets/viz.js?v=1f25acfe"></script>
+<style>
+.stage canvas{touch-action:none}
+.note{font-size:.85rem;color:var(--text-dim);margin:8px 0 18px;line-height:1.6}
+.tablewrap{overflow-x:auto;margin:0 0 16px}
+.tablewrap table{margin:0}
+.tablewrap table.wide{min-width:560px}
+.tablewrap th{white-space:nowrap}
+.ctl.range{display:block}
+.ctl.range label{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.ctl.range input[type="range"]{width:100%}
+.ctl.range .val{font-family:ui-monospace,Consolas,monospace;font-weight:600;color:var(--accent)}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<p><a class="back" href="../index.html">&larr; 목차</a></p>
+
+<header class="site-head">
+<h1>렌더링 기초 ② Forward 와 Deferred — 조명을 언제 계산하나</h1>
+<p>Forward 는 물체를 그리면서 조명까지 계산하고, Deferred 는 재질 정보를 GBuffer 에 적어 두었다가 조명을 한 번에 계산한다. 라이트 수와 비용, GBuffer 에 무엇이 들어가나, 언제 어느 쪽을 고르나.</p>
+</header>
+
+<p class="note">시리즈: ① <a href="rbase-frame.html">한 프레임이 그려지는 길</a> · ② <b>Forward 와 Deferred</b> · ③ <a href="rbase-mobile-gpu.html">모바일 GPU</a> · ④ <a href="rbase-platforms.html">플랫폼과 기능 등급</a></p>
+
+<article>
+
+<h2>1. 장면부터 &mdash; 횃불 20개에서 갈린다</h2>
+
+<p>밤 들판에 횃불을 <b>20개</b> 놓았다. 같은 장면, 같은 라이트, 같은 메시인데 <b>어떤 렌더링 방식에서는 프레임이 뚝 떨어지고, 다른 방식에서는 멀쩡하다.</b> 라이트를 늘릴수록 차이는 더 벌어진다.</p>
+
+<p>원인은 하나다. <b>조명 계산을 언제, 몇 번 하느냐.</b> Forward 는 물체를 그릴 때마다 그 픽셀에 닿는 라이트를 전부 계산한다. Deferred 는 재질 정보를 한 번 적어 두고, 조명은 화면에서 한 번만 계산한다. 라이트가 많아질수록, 물체가 겹쳐 그려질수록 차이가 커진다.</p>
+
+<p>이 편은 두 방식이 <b>무엇을 언제 계산하는지</b>, 그래서 <b>비용이 어디서 갈리는지</b>, 프로젝트에서 <b>어디를 바꿔 고르는지</b>를 본다. 3절에는 라이트를 늘려 가며 두 방식의 일을 직접 세어 보는 시뮬레이션이 있다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>절</th><th>무엇을 보나</th><th>범위</th></tr></thead>
+<tbody>
+<tr><td>2</td><td>두 방식 한 문장씩 &mdash; 조명 계산 시점 비교</td><td>개념</td></tr>
+<tr><td>3</td><td>비용 감각 &mdash; 픽셀×라이트, GBuffer 고정비 + 시뮬레이션</td><td>프레임 하나</td></tr>
+<tr><td>4</td><td>GBuffer 에 무엇이 들어가나 &mdash; 데스크톱 기본 머티리얼</td><td>텍스처</td></tr>
+<tr><td>5</td><td>Forward 가 잘하는 것·못 하는 것 &mdash; MSAA·VR·화면 공간 효과</td><td>데스크톱</td></tr>
+<tr><td>6</td><td>모바일 &mdash; <code>r.Mobile.ShadingPath</code>, 기본 Deferred</td><td>모바일</td></tr>
+<tr><td>7</td><td>언제 무엇을 고르나 &mdash; 장면별 선택표</td><td>프로젝트</td></tr>
+<tr><td>8</td><td>깨지는 장면 &mdash; 증상으로 원인 찾기</td><td>진단</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>2. 두 방식, 한 문장씩</h2>
+
+<p><b>Forward</b> &mdash; 물체를 그리는 순간, 그 픽셀에 닿는 라이트를 <b>전부</b> 계산한다.</p>
+
+<p><b>Deferred</b> &mdash; 1단계(베이스 패스)에서 모든 물체의 <b>재질 정보만</b> 화면 크기 텍스처(GBuffer)에 적고, 2단계(조명 패스)에서 라이트마다 <b>영향 범위의 픽셀만</b> GBuffer 를 읽어 계산한다.</p>
+
+<pre><code>Forward    물체 → (재질 + 조명) → 화면
+Deferred   물체 → (재질만) → GBuffer → (조명) → 화면</code></pre>
+
+<div class="tablewrap">
+<table class="wide">
+<thead><tr><th></th><th>Forward</th><th>Deferred</th></tr></thead>
+<tbody>
+<tr><td><b>조명 계산 시점</b></td><td>물체를 그리는 동안, 픽셀마다</td><td>조명 패스에서, 최종 픽셀마다 한 번</td></tr>
+<tr><td><b>라이트가 많을 때</b></td><td>라이트마다 모든 물체 픽셀에 다시 계산 &mdash; 빠르게 무거워진다</td><td>라이트별 영향 픽셀만 계산 &mdash; 라이트 수에 비례해 는다</td></tr>
+<tr><td><b>겹쳐 그린 픽셀(오버드로) 낭비</b></td><td>오버드로 픽셀마다 조명을 다시 계산 &mdash; 낭비가 그대로 쌓인다</td><td>조명은 최종 픽셀에서 한 번 &mdash; 오버드로는 GBuffer 쓰기에서만 든다</td></tr>
+<tr><td><b>고정 비용</b></td><td>낮다 &mdash; GBuffer 가 없다</td><td>있다 &mdash; GBuffer 쓰기·읽기</td></tr>
+<tr><td><b>MSAA</b></td><td>가능</td><td>쓸 수 없다 &mdash; 모바일 Deferred 도 공식 문서에 MSAA 안 됨으로 적혀 있다</td></tr>
+<tr><td><b>화면 공간 효과</b></td><td>SSR·SSAO·접촉 그림자 같은 화면 공간 기법을 못 쓴다</td><td>쓸 수 있다 &mdash; GBuffer 를 읽어 계산한다</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>오버드로(overdraw)</b>는 같은 픽셀을 여러 물체가 덮어 여러 번 그리는 것이다. 멀리 있는 산이 배경을 칠한 뒤, 그 앞의 나무·풀이 같은 픽셀을 다시 칠한다. Forward 는 이때마다 조명을 다시 계산하고, Deferred 는 재질만 다시 적는다.</p>
+
+<p class="note">두 방식은 프로젝트 단위 스위치에 가깝다. 데스크톱은 <code>r.ForwardShading</code>(5절), 모바일은 <code>r.Mobile.ShadingPath</code>(6절)가 고른다. 반투명처럼 예외가 있지만(6절), 기본 불투명 경로는 한쪽으로 정해진다.</p>
+
+<h2>3. 비용 감각 &mdash; 무엇을 세면 되나</h2>
+
+<p><b>언제 쓰는가.</b> 프로파일링에서 "라이트를 늘렸더니 GPU 시간이 튄다" 또는 "반투명·폴리지가 많은 구간에서만 느리다" 가 나올 때다. 아래 두 식에 대입해 보면 어느 쪽이 병목인지 보인다.</p>
+
+<pre><code>Forward   ≈ 그려진 픽셀 × 그 픽셀에 닿는 라이트 수
+            (겹쳐 그린 픽셀도 각각 조명을 계산한다)
+Deferred  ≈ GBuffer 쓰기·읽기(고정 비용) + 라이트별 영향 픽셀의 합
+            (오버드로가 있어도 조명은 최종 픽셀에서 한 번)</code></pre>
+
+<p>여기서 두 가지가 바로 나온다.</p>
+
+<ul>
+<li><b>라이트가 1~2개뿐이면</b> Forward 의 곱이 작다. GBuffer 고정비가 없는 쪽이 싸다</li>
+<li><b>라이트가 수십 개로 늘면</b> Forward 는 같은 픽셀에 라이트를 몇 번씩 다시 계산한다. Deferred 는 라이트별 영향 픽셀만 더한다</li>
+</ul>
+
+<p><b>상황으로 보면.</b> 밤 마을 광장에 횃불 20개가 흩어져 있고, 그 사이로 캐릭터와 풀이 겹쳐 그려진다. Forward 에서는 풀 뒤의 바닥 픽셀도 횃불 수만큼 조명을 다시 계산한다. Deferred 에서는 바닥의 재질을 GBuffer 에 한 번 적고, 20개 횃불이 각자 닿는 픽셀만 읽는다. 라이트가 늘수록 차이가 벌어지는 이유다.</p>
+
+<h3>그림 &mdash; 라이트가 늘 때 두 방식의 일</h3>
+
+<p><b>무엇을 보고 있나.</b> 위에서 내려다본 밤 바닥이다. 물체 세 개와 점광원이 천천히 움직이고, 물체가 덮은 격자 칸마다 닿는 라이트 수를 세어 두 방식의 일을 계산한다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>그림의 요소</th><th>무엇인가</th></tr></thead>
+<tbody>
+<tr><td><b>사각형</b></td><td>물체. 중심이 안에 든 격자 칸만 계산에 들어간다</td></tr>
+<tr><td><b>원과 점선 원</b></td><td>점광원과 그 영향 반경. 반경 안의 칸은 그 라이트를 계산한다</td></tr>
+<tr><td><b>칸의 색 진하기</b></td><td>그 칸에 닿는 라이트 수. 0이면 칠하지 않는다</td></tr>
+<tr><td><b>막대 두 개</b></td><td>그 프레임의 조명 계산량 &mdash; Forward 일과 Deferred 일. 적은 쪽을 accent 색으로 칠한다</td></tr>
+<tr><td><b>막대 끝 숫자</b></td><td>계산량(픽셀×라이트 계산 수, 예시 단위)</td></tr>
+<tr><td><b>아래 readout</b></td><td>두 값, 비율(Forward ÷ Deferred), 더 적은 쪽</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>무엇을 보면 되나.</b> 처음 상태(라이트 4, 오버드로 2)에서 두 막대를 비교한다. 라이트를 1로 내리고 오버드로를 1로 두면 Forward 막대가 확 짧아진다 &mdash; GBuffer 고정비가 없기 때문이다. 라이트를 16~32로 올리고 오버드로를 3~4로 올리면 반대로 Deferred 가 짧아진다. 라이트들이 물체 위에서 겹치는 순간에는 두 막대가 함께 튄다.</p>
+
+<div class="panel">
+  <div class="ctl">
+    <button type="button" id="fdPlay" aria-pressed="true">일시정지</button>
+    <button type="button" id="fdReset">처음으로</button>
+  </div>
+  <div class="ctl range">
+    <label for="fdLights">라이트 수 <span class="val" id="fdLightsV">4</span></label>
+    <input type="range" id="fdLights" min="1" max="32" step="1" value="4">
+  </div>
+  <div class="ctl range">
+    <label for="fdOver">겹쳐 그린 층 수 (오버드로) <span class="val" id="fdOverV">2</span></label>
+    <input type="range" id="fdOver" min="1" max="4" step="1" value="2">
+  </div>
+  <div class="stage" data-sim><canvas id="cvFD" aria-label="위에서 본 장면. 물체 사각형 세 개와 점광원이 천천히 움직이고, 물체가 덮은 격자 칸이 닿는 라이트 수만큼 진하게 칠해진다. 넓은 화면에서는 오른쪽, 좁은 화면에서는 아래에 Forward 일과 Deferred 일을 나타내는 막대 두 개가 있다."></canvas></div>
+  <div class="readout" id="fdOut"></div>
+</div>
+
+<p class="small">계수는 개념을 보이기 위한 예시값이다. 실제 비용은 기기·장면마다 다르다. 격자 24×16, 라이트 반경, GBuffer 쓰기 0.5·읽기 1 도 예시 모형의 값이다.</p>
+
+<p class="try"><b>해 볼 것.</b> ① 라이트 수를 <b>1</b>, 오버드로를 <b>1</b> 로 두라 &mdash; Forward 가 더 적다(고정비가 없다). ② 라이트 수 <b>16</b>, 오버드로 <b>3</b> 으로 올려 보라 &mdash; 이번에는 Deferred 가 더 적다. ③ 라이트 수 <b>32</b>, 오버드로 <b>4</b> 로 끝까지 올리면 차이가 더 벌어진다. ④ 라이트들이 물체 위로 모이게 두고 두 막대가 함께 오르는 것을 보라 &mdash; 계산량은 라이트 수와 겹침에 비례한다.</p>
+
+<h2>4. GBuffer 에는 무엇이 들어가나 (데스크톱, 기본 머티리얼)</h2>
+
+<p><b>언제 쓰는가.</b> 머티리얼에서 GBuffer 를 읽는 노드(<code>SceneTexture</code>)를 쓸 때, GBuffer 패스가 무엇을 쓰는지 가늠할 때, "GBuffer 가 크다" 는 말의 뜻을 확인할 때다.</p>
+
+<p>Deferred 의 1단계가 적는 곳이 GBuffer 다. 데스크톱의 기본 구성(Substrate 끔, <code>r.Substrate</code> 기본 0)은 이렇다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>타깃</th><th>담는 것</th></tr></thead>
+<tbody>
+<tr><td><b>Lighting (SceneColor)</b></td><td>조명 결과가 쌓이는 곳 (형식 11:11:10)</td></tr>
+<tr><td><b>GBufferA</b></td><td>월드 노멀(RGB) + 오브젝트별 데이터(A)</td></tr>
+<tr><td><b>GBufferB</b></td><td>Metallic, Specular, Roughness, Shading Model ID(+선택 출력 마스크) &mdash; 기본 8비트×4</td></tr>
+<tr><td><b>GBufferC</b></td><td>Base Color(RGB) + AO(A) &mdash; 기본 8비트×4</td></tr>
+<tr><td><b>GBufferD</b></td><td>셰이딩 모델별 추가 데이터(Custom Data)</td></tr>
+<tr><td><b>GBufferE</b></td><td>미리 계산된 그림자 값(정적 조명을 쓸 때)</td></tr>
+<tr><td><b>Velocity</b></td><td>움직임 벡터(TAA·모션 블러용, 켜졌을 때)</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>어떻게 쓰는가.</b> 머티리얼 에디터의 <code>SceneTexture</code> 노드에서 Scene Texture Id 를 GBufferA~D 중 하나로 고르면 그 채널을 읽는다. 이 노드는 <b>Deferred 에서만</b> 동작한다(공식 문서). GBufferE 는 정적 조명을 쓸 때 미리 계산된 그림자 값을 담고, Velocity 는 TAA·모션 블러가 켜졌을 때 움직임 벡터를 담는다.</p>
+
+<p class="note">Substrate 머티리얼을 켜면(<code>r.Substrate</code>) GBuffer 구성이 달라진다. 이 편의 표는 Substrate 를 끈 기본 구성이다.</p>
+
+<h2>5. Forward 가 잘하는 것·못 하는 것 (데스크톱)</h2>
+
+<p><b>언제 쓰는가.</b> VR, MSAA 가 필요한 장면, 라이트가 적고 머티리얼이 무거운 장면이다. 반대로 화면 공간 효과가 필요한 장면에는 맞지 않는다.</p>
+
+<p><b>어떻게 켜는가.</b> Project Settings → Rendering → <b>Forward Shading</b> 을 켜고 에디터를 재시작한다. 콘솔 변수는 <code>r.ForwardShading</code> 이고, 설명에 <b>Shader Model 5 필요</b>라고 적혀 있다. 같은 값을 ini 로 두면 이렇게 된다.</p>
+
+<pre><code>; Config/DefaultEngine.ini
+[/Script/Engine.RendererSettings]
+r.ForwardShading=True</code></pre>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>Forward 가 잘하는 것</th><th>Forward 가 못 하는 것</th></tr></thead>
+<tbody>
+<tr><td><b>MSAA</b> 를 쓸 수 있다</td><td><b>SSR·SSAO·접촉 그림자(Contact Shadows)</b> 같은 화면 공간 기법</td></tr>
+<tr><td>일부 콘텐츠에서는 Deferred 보다 <b>빠르다</b> &mdash; 머티리얼이 쓰지 않는 기능을 끄고 그리는 덕이다</td><td><b>GBuffer 텍스처 샘플링</b> &mdash; GBuffer 자체가 없다</td></tr>
+<tr><td><b>VR</b> 에서 자주 쓴다</td><td>오브젝트당 <b>리플렉션 캡처 하나</b>만 적용된다</td></tr>
+<tr><td>&nbsp;</td><td><b>반투명</b>은 동적 그림자를 받지 않는다</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>그림자도 바뀐다.</b> Forward 를 켜면 Virtual Shadow Maps 대신 <b>그림자 맵</b>을 쓴다(공식 문서 Rendering Settings). 렌더링 기능끼리 어떤 조건으로 묶여 있는지는 <a href="render-feature-dependencies.html">렌더링 기능 의존 관계</a>에 정리해 두었다.</p>
+
+<p class="note">Forward 설명 문구(<code>RenderUtils.cpp</code>)도 같은 말을 한다 &mdash; "고정 비용이 낮지만 지원 기능이 적다."</p>
+
+<h2>6. 모바일에서는 &mdash; 기본이 Deferred 다</h2>
+
+<p><b>언제 쓰는가.</b> 모바일 프로젝트를 처음 세울 때, 또는 "모바일 기본은 Forward" 라는 문서를 보고 설정을 찾을 때다. <b>UE 5.8 의 엔진 기본값은 Deferred</b> 다.</p>
+
+<p>모바일 셰이딩 경로는 <code>r.Mobile.ShadingPath</code> 가 정한다. 0 = Forward, 1 = Deferred 이고 <b>기본값은 1</b> 이다. Deferred 를 쓰려면 Mobile HDR 이 켜져 있어야 하고, 이 변수는 <b>읽기 전용</b> 이라 실행 중에 바꿀 수 없다.</p>
+
+<p><b>어떻게 바꾸는가.</b> Project Settings → Engine - Rendering → Mobile → <b>Mobile Shading</b> 에서 고른다(공식 문서). ini 로 두면 이렇게 된다.</p>
+
+<pre><code>; Config/DefaultEngine.ini
+[/Script/Engine.RendererSettings]
+r.Mobile.ShadingPath=1</code></pre>
+
+<p class="note">공식 문서의 일부 페이지는 "모바일 기본은 Forward" 라고 적고 있다. <b>이전 버전 기준</b>이고, UE 5.8 엔진 소스(<code>ConsoleManager.cpp</code>)의 기본값은 1(Deferred)이다. 문서와 엔진이 다르면 엔진 값을 따른다.</p>
+
+<p>모바일 Deferred 는 GBuffer 를 <b>타일 메모리 안에</b> 두어 시스템 메모리로 보내지 않는 것이 목표다. 타일 기반 GPU 에서 가장 좋다 &mdash; 구조는 <a href="rbase-mobile-gpu.html">③ 모바일 GPU</a>에서 본다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>모바일에서</th><th>공식 문서 권장</th></tr></thead>
+<tbody>
+<tr><td>대부분의 모바일 프로젝트</td><td><b>Deferred</b></td></tr>
+<tr><td>미리 구운 조명(라이트맵) 위주</td><td><b>Forward</b></td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>모바일 Deferred 의 제약</b>은 둘이다(공식 문서).</p>
+
+<ul>
+<li><b>MSAA 를 쓸 수 없다</b></li>
+<li><b>반투명은 항상 Forward 로 그린다</b></li>
+</ul>
+
+<p>OpenGL ES 에서 Deferred 를 막는 스위치는 <code>r.Mobile.AllowDeferredShadingOpenGL</code> 이다. 0 = 금지, 1 = 허용(기본값 1).</p>
+
+<h2>7. 언제 무엇을 고르나</h2>
+
+<div class="tablewrap">
+<table class="wide">
+<thead><tr><th>장면</th><th>고르는 쪽</th><th>이유</th></tr></thead>
+<tbody>
+<tr><td>실시간 라이트가 많은 밤 장면</td><td><b>Deferred</b></td><td>라이트별 영향 픽셀만 계산한다</td></tr>
+<tr><td>SSR·SSAO·접촉 그림자가 필요하다</td><td><b>Deferred</b></td><td>GBuffer 를 읽는 화면 공간 기법이다</td></tr>
+<tr><td>VR 이거나 MSAA 가 필요하다</td><td><b>Forward</b></td><td>Forward 만 MSAA 를 쓸 수 있다</td></tr>
+<tr><td>머티리얼이 무겁고 라이트가 적은 데스크톱 장면</td><td><b>Forward</b></td><td>일부 콘텐츠에서 더 빠르다</td></tr>
+<tr><td>라이트맵 위주의 모바일</td><td><b>Forward</b></td><td>공식 문서 권장 &mdash; 조명이 미리 구워져 있다</td></tr>
+<tr><td>동적 조명 모바일</td><td><b>Deferred</b></td><td>공식 문서 권장, UE 5.8 기본값</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>고르는 순서</b>는 이렇게 잡으면 된다.</p>
+
+<ol>
+<li>필요한 효과가 <b>화면 공간 기법</b>(SSR·SSAO·접촉 그림자)인가 &rarr; Deferred</li>
+<li><b>MSAA·VR</b> 이 필수인가 &rarr; Forward</li>
+<li>실시간 라이트·오버드로가 많은가 &rarr; Deferred</li>
+<li>둘 다 아니면 <b>기본값을 두고 프로파일러로 비교</b>한다. 데스크톱은 Deferred, UE 5.8 모바일은 Deferred 가 기본이다</li>
+</ol>
+
+<h2>8. 깨지는 장면</h2>
+
+<p>방식을 바꾼 뒤 "화면이 밋밋해졌다", "설정이 안 먹는다" 가 나오는 네 장면이다.</p>
+
+<div class="tablewrap">
+<table class="wide">
+<thead><tr><th>장면</th><th>증상</th><th>원인</th><th>고치는 법</th></tr></thead>
+<tbody>
+<tr>
+<td><b>Forward 로 바꿨더니 SSAO·SSR 이 사라짐</b></td>
+<td>프레임은 그대로인데 화면의 앰비언트 오클루전·반사가 통째로 빠진다</td>
+<td>이 기법들은 GBuffer 를 읽는다. Forward 에는 GBuffer 가 없다</td>
+<td>화면 공간 효과가 필요하면 Deferred 로 되돌린다. Forward 를 유지해야 하면 그 효과를 포기하고 라이트맵·머티리얼로 대체한다</td>
+</tr>
+<tr>
+<td><b><code>SceneTexture</code>:GBuffer 노드가 Forward 에서 동작 안 함</b></td>
+<td>Deferred 에서 만들던 머티리얼 효과가 Forward 에서 검거나 회색으로 나온다</td>
+<td>GBuffer 샘플링은 Deferred 전용이다(공식 문서)</td>
+<td>그 노드를 쓰는 머티리얼이 있으면 Deferred 를 유지한다</td>
+</tr>
+<tr>
+<td><b>모바일 Deferred 에서 MSAA 를 켜도 효과 없음</b></td>
+<td>안티에일리어싱 설정을 올려도 계단이 그대로다</td>
+<td>모바일 Deferred 는 MSAA 를 지원하지 않는다(공식 문서)</td>
+<td>MSAA 가 꼭 필요하면 그 플랫폼은 Forward 를 검토한다. Deferred 에서는 MSAA 를 전제로 잡지 않는다</td>
+</tr>
+<tr>
+<td><b><code>r.Mobile.ShadingPath</code> 를 콘솔에서 바꿔도 안 바뀜</b></td>
+<td>콘솔에 0 을 넣어도 화면이 그대로다</td>
+<td><b>읽기 전용</b> 변수라 실행 중에 바꿀 수 없다</td>
+<td><code>DefaultEngine.ini</code> 에 넣고 재시작한다. 재시작과 셰이더 준비는 <a href="rbase-frame.html">①편</a>, ini 순서·우선순위는 <a href="opt-scalability-config.html">품질 단계와 ini 순서</a>에 있다</td>
+</tr>
+</tbody>
+</table>
+</div>
+
+<h2>9. 공식 문서</h2>
+
+<ul>
+<li><a href="https://dev.epicgames.com/documentation/en-us/unreal-engine/forward-shading-renderer-in-unreal-engine">Forward Shading Renderer in Unreal Engine</a> &mdash; 데스크톱 Forward 를 켜는 법과 지원·미지원 기능</li>
+<li><a href="https://dev.epicgames.com/documentation/en-us/unreal-engine/using-the-mobile-deferred-shading-mode-in-unreal-engine">Using the Mobile Deferred Shading Mode in Unreal Engine</a> &mdash; 모바일 Deferred 를 켜는 법과 제약</li>
+<li><a href="https://dev.epicgames.com/documentation/unreal-engine/mobile-rendering-and-shading-modes-for-unreal-engine">Mobile Rendering and Shading Modes for Unreal Engine</a> &mdash; 모바일 셰이딩 모드 비교 (일부 내용은 이전 버전 기준)</li>
+<li><a href="https://dev.epicgames.com/documentation/unreal-engine/rendering-settings-in-the-unreal-engine-project-settings">Rendering Settings in the Unreal Engine Project Settings</a> &mdash; 프로젝트 렌더링 설정 항목</li>
+</ul>
+
+<div class="nextprev">
+<a href="rbase-frame.html">&larr; ① 한 프레임이 그려지는 길</a>
+<a href="rbase-mobile-gpu.html">③ 모바일 GPU &rarr;</a>
+</div>
+
+</article>
+
+<footer class="site-foot">
+<p>조명을 언제 계산하나 &mdash; Forward 와 Deferred 의 비용 구조와 선택 기준을 다뤘다. 한 프레임의 순서는 ①편, 모바일 GPU 구조는 ③편에 있다.</p>
+</footer>
+
+</div>
+
+<script>
+/* 라이트가 늘 때 두 방식의 일 — 예시 모형.
+   격자 24×16 칸의 중심이 물체(사각형)에 덮였는지 보고, 덮인 칸마다 닿는 라이트 수 n 을 센다.
+   Forward  = Σ n × 오버드로
+   Deferred = 덮인 칸 × 오버드로 × 0.5(GBuffer 쓰기) + 덮인 칸 × 1(읽기) + Σ n
+   계수(반경 0.18, 쓰기 0.5 등)는 개념을 보이기 위한 예시값이다. */
+function initFD(){
+  if (!window.Viz) return;
+  var btnPlay = document.getElementById('fdPlay');
+  var btnReset = document.getElementById('fdReset');
+  var out = document.getElementById('fdOut');
+  var elLights = document.getElementById('fdLights');
+  var elOver = document.getElementById('fdOver');
+  var vLights = document.getElementById('fdLightsV');
+  var vOver = document.getElementById('fdOverV');
+  if (!btnPlay || !btnReset || !out || !elLights || !elOver || !vLights || !vOver) return;
+
+  var GX = 24, GY = 16, MH = 0.65, R = 0.18, MAXL = 32;
+  var cells = [];
+  for (var ci = 0; ci < GX; ci++){
+    for (var cj = 0; cj < GY; cj++){
+      cells.push({ x: (ci + 0.5) / GX, y: (cj + 0.5) / GY * MH });
+    }
+  }
+  var OBJ = [
+    { cx: 0.30, cy: 0.30, w: 0.26, h: 0.22, ph: 0.0 },
+    { cx: 0.67, cy: 0.26, w: 0.18, h: 0.20, ph: 2.1 },
+    { cx: 0.53, cy: 0.47, w: 0.34, h: 0.13, ph: 4.0 }
+  ];
+
+  function frac(x){ return x - Math.floor(x); }
+  function clamp(x, a, b){ return x < a ? a : (x > b ? b : x); }
+
+  function computeModel(t){
+    var N = parseInt(elLights.value, 10) || 1;
+    var over = parseInt(elOver.value, 10) || 1;
+
+    var rects = [];
+    for (var o = 0; o < OBJ.length; o++){
+      var q = OBJ[o];
+      var ox = 0.018 * Math.sin(t * 0.5 + q.ph);
+      var oy = 0.012 * Math.cos(t * 0.4 + q.ph * 1.3);
+      rects.push({
+        x0: q.cx + ox - q.w / 2, x1: q.cx + ox + q.w / 2,
+        y0: q.cy + oy - q.h / 2, y1: q.cy + oy + q.h / 2
+      });
+    }
+
+    var lx = [], ly = [];
+    for (var li = 0; li < MAXL; li++){
+      var a = t * 0.35 + li * 1.17;
+      var bx = 0.10 + 0.80 * frac(li * 0.618034);
+      var by = 0.055 + 0.54 * frac(li * 0.381966 + 0.13);
+      lx.push(clamp(bx + 0.05 * Math.sin(a + li), 0.03, 0.97));
+      ly.push(clamp(by + 0.04 * Math.cos(a * 1.3 + li * 0.7), 0.03, MH - 0.03));
+    }
+
+    var cellN = new Array(GX * GY);
+    var cover = 0, sumN = 0, maxN = 0;
+    for (var k = 0; k < cells.length; k++){
+      var cc = cells[k];
+      var covered = false;
+      for (var r = 0; r < OBJ.length; r++){
+        if (cc.x >= rects[r].x0 && cc.x < rects[r].x1 &&
+            cc.y >= rects[r].y0 && cc.y < rects[r].y1){ covered = true; break; }
+      }
+      var n = 0;
+      if (covered){
+        for (var q2 = 0; q2 < MAXL; q2++){
+          if (q2 >= N) break;
+          var dx = cc.x - lx[q2], dy = cc.y - ly[q2];
+          if (dx * dx + dy * dy < R * R) n++;
+        }
+        cover++;
+        sumN += n;
+        if (n > maxN) maxN = n;
+      }
+      cellN[k] = n;
+    }
+
+    var fwd = sumN * over;
+    var def = cover * over * 0.5 + cover + sumN;
+    var ratio = fwd / Math.max(1e-6, def);
+
+    return { N: N, over: over, rects: rects, lx: lx, ly: ly,
+             cellN: cellN, cover: cover, sumN: sumN, maxN: Math.max(1, maxN),
+             fwd: fwd, def: def, ratio: ratio };
+  }
+
+  function fmt(n){
+    var s = String(Math.round(n)), res = '';
+    for (var i = 0; i < s.length; i++){
+      var pos = s.length - i;
+      if (i > 0 && pos % 3 === 0) res += ',';
+      res += s.charAt(i);
+    }
+    return res;
+  }
+
+  function cellEl(k, val, tone){
+    return '<div class="cell"><span class="k">' + k + '</span>' +
+           '<span class="v" style="color:var(--' + tone + ')">' + val + '</span></div>';
+  }
+
+  var lastKey = '';
+  function readout(m){
+    var key = Math.round(m.fwd) + '/' + Math.round(m.def);
+    if (key === lastKey) return;
+    lastKey = key;
+    var less, tone;
+    if (m.fwd < m.def - 0.5){ less = 'Forward'; tone = 'accent'; }
+    else if (m.def < m.fwd - 0.5){ less = 'Deferred'; tone = 'accent'; }
+    else { less = '비슷함'; tone = 'text-dim'; }
+    out.innerHTML =
+      cellEl('Forward 일 (예시)', fmt(m.fwd), 'text') +
+      cellEl('Deferred 일 (예시)', fmt(m.def), 'text') +
+      cellEl('Forward ÷ Deferred', m.ratio.toFixed(2) + '×', 'text') +
+      cellEl('더 적은 쪽', less, tone);
+  }
+
+  var v = Viz.view('cvFD', function(w){ return w < 520 ? 360 : 280; }, function(v){
+    var ctx = v.ctx, w = v.w, h = v.h, c = v.c;
+    if (!(w > 0) || !(h > 0)) return;
+    var m = computeModel(v.t);
+    var pad = 12, wide = w >= 520;
+    var sx, sy, sw, sh, bx, bw;
+    if (wide){
+      sx = pad; sy = 22; sw = (w - pad * 2) * 0.56; sh = h - 34;
+      bx = sx + sw + 16; bw = w - bx - pad;
+    } else {
+      sx = pad; sy = 22; sw = w - pad * 2; sh = h - 168;
+      bx = pad; bw = w - pad * 2;
+    }
+    var scaleX = sw, scaleY = sh / MH;
+
+    /* 제목 */
+    Viz.text(ctx, '장면 — 위에서 본 바닥', sx, 12, c.dim, 9.5, 'left');
+    Viz.text(ctx, '라이트 ' + m.N + '개 · 격자 ' + GX + '×' + GY, sx + sw, 12, c.dim, 9, 'right');
+
+    /* 바닥 */
+    Viz.roundRect(ctx, sx, sy, sw, sh, 8);
+    ctx.fillStyle = c.sf2; ctx.fill();
+    ctx.strokeStyle = c.line; ctx.lineWidth = 1; ctx.stroke();
+
+    /* 격자 */
+    ctx.globalAlpha = 0.22; ctx.strokeStyle = c.line; ctx.lineWidth = 1;
+    for (var gi = 1; gi < GX; gi++){
+      var gx = sx + sw * gi / GX;
+      ctx.beginPath(); ctx.moveTo(gx, sy); ctx.lineTo(gx, sy + sh); ctx.stroke();
+    }
+    for (var gj = 1; gj < GY; gj++){
+      var gy = sy + sh * gj / GY;
+      ctx.beginPath(); ctx.moveTo(sx, gy); ctx.lineTo(sx + sw, gy); ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+
+    /* 덮인 칸 — 닿는 라이트 수만큼 accent 진하게 */
+    var cw = sw / GX, ch = sh / GY;
+    for (var k = 0; k < cells.length; k++){
+      var n = m.cellN[k];
+      if (!(n > 0)) continue;
+      var cc = cells[k];
+      ctx.globalAlpha = 0.10 + 0.45 * (n / m.maxN);
+      ctx.fillStyle = c.accent;
+      ctx.fillRect(sx + (cc.x * GX - 0.5) * cw, sy + (cc.y / MH * GY - 0.5) * ch, cw + 0.4, ch + 0.4);
+    }
+    ctx.globalAlpha = 1;
+
+    /* 물체 테두리 */
+    for (var o2 = 0; o2 < m.rects.length; o2++){
+      var rr = m.rects[o2];
+      ctx.strokeStyle = c.text; ctx.lineWidth = 1.4;
+      ctx.strokeRect(sx + rr.x0 * scaleX, sy + rr.y0 * scaleY,
+                     (rr.x1 - rr.x0) * scaleX, (rr.y1 - rr.y0) * scaleY);
+    }
+
+    /* 점광원과 영향 반경 */
+    var ringA = m.N > 12 ? 0.22 : 0.45;
+    for (var li2 = 0; li2 < m.N; li2++){
+      var px = sx + m.lx[li2] * scaleX, py = sy + m.ly[li2] * scaleY;
+      ctx.globalAlpha = ringA; ctx.strokeStyle = c.warn; ctx.lineWidth = 1;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.ellipse(px, py, R * scaleX, R * scaleY, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.globalAlpha = 1;
+      ctx.beginPath(); ctx.arc(px, py, 2.6, 0, Math.PI * 2);
+      ctx.fillStyle = c.warn; ctx.fill();
+    }
+
+    /* 두 막대 */
+    var by = wide ? 86 : sy + sh + 46;
+    Viz.text(ctx, '그 프레임의 조명 계산량', bx, wide ? 12 : by - 20, c.dim, 9.5, 'left');
+
+    var fwdLess = m.fwd < m.def;
+    var maxV = Math.max(1, m.fwd, m.def);
+
+    function bar(label, val, y, isLess){
+      Viz.text(ctx, label, bx, y, c.text, 10, 'left');
+      Viz.text(ctx, fmt(val), bx + bw, y, isLess ? c.accent : c.dim, 10, 'right');
+      Viz.roundRect(ctx, bx, y + 10, bw, 13, 6);
+      ctx.fillStyle = c.sf2; ctx.fill();
+      ctx.strokeStyle = c.line; ctx.lineWidth = 1; ctx.stroke();
+      var len = Math.max(3, bw * val / maxV);
+      Viz.roundRect(ctx, bx, y + 10, len, 13, 6);
+      ctx.fillStyle = isLess ? c.accent : c.warn;
+      ctx.globalAlpha = 0.75; ctx.fill(); ctx.globalAlpha = 1;
+    }
+    bar('Forward 일', m.fwd, by, fwdLess);
+    bar('Deferred 일', m.def, by + 38, !fwdLess);
+
+    var ratioY = by + 74;
+    Viz.text(ctx, 'Forward ÷ Deferred = ' + m.ratio.toFixed(2) + '×', bx, ratioY, c.text, 9.5, 'left');
+    var lessTxt = m.fwd < m.def - 0.5 ? 'Forward 가 적다 — 고정비가 없어서' :
+                  (m.def < m.fwd - 0.5 ? 'Deferred 가 적다 — 라이트가 많아서' : '거의 비슷하다');
+    Viz.text(ctx, lessTxt, bx, ratioY + 18, c.dim, 9, 'left');
+
+    readout(m);
+  });
+  if (!v) return;
+
+  var reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  var loop = Viz.animate(v, null, { paused: reduce });
+
+  function syncBtn(){
+    var on = !!(loop && loop.playing());
+    btnPlay.textContent = on ? '일시정지' : '재생';
+    btnPlay.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+  function syncLabels(){
+    vLights.textContent = elLights.value;
+    vOver.textContent = elOver.value;
+  }
+  function redraw(){
+    syncLabels();
+    lastKey = '';
+    v.render();
+  }
+  elLights.addEventListener('input', redraw);
+  elOver.addEventListener('input', redraw);
+  btnPlay.addEventListener('click', function(){
+    if (!loop) return;
+    if (loop.playing()) loop.pause(); else loop.play();
+    syncBtn();
+  });
+  btnReset.addEventListener('click', function(){
+    v.t = 0;
+    lastKey = '';
+    v.render();
+  });
+
+  syncLabels(); syncBtn(); v.render();
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initFD); else initFD();
+</script>
+
+</body>
+</html>
