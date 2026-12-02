@@ -1,0 +1,843 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>셰이더 기초 ① 숫자를 담는 칸 — float 와 half</title>
+<meta name="note-title" content="셰이더 기초 ① 숫자를 담는 칸 — float 와 half">
+<meta name="note-summary" content="셰이더의 숫자는 32비트 float 나 16비트 half 칸에 담긴다. 칸이 작으면 값이 클수록 간격이 벌어져, 색은 멀쩡한데 멀리 있는 위치·시간·밝기는 깨진다. 언리얼 단위(cm)로 어디서부터 깨지는지 직접 움직여 본다.">
+<meta name="note-tags" content="Shader, Basics, Precision, Half, Float, FP16">
+<meta name="note-order" content="1">
+<meta name="note-category" content="셰이더 기초">
+<link rel="stylesheet" href="../assets/style.css?v=440c6c87">
+<script src="../assets/viz.js?v=1f25acfe"></script>
+<style>
+.note{font-size:.85rem;color:var(--text-dim);margin:8px 0 18px;line-height:1.6}
+.tablewrap{overflow-x:auto;margin:0 0 16px}
+.tablewrap table{margin:0}
+.tablewrap table.wide{min-width:560px}
+.tablewrap th{white-space:nowrap}
+.stage canvas{touch-action:none}
+.num{font-family:ui-monospace,Consolas,monospace;font-size:.85rem}
+.guessbox{border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:var(--radius);padding:10px 14px;margin:0 0 18px;background:var(--surface)}
+.guessbox p{margin:0 0 8px;font-size:.92rem}
+.guessbox p:last-child{margin-bottom:0}
+details.guess{border-top:1px solid var(--line);padding-top:6px;margin-top:6px;font-size:.9rem}
+details.guess summary{cursor:pointer;color:var(--accent);font-weight:600}
+details.guess p{margin:8px 0 0;color:var(--text-dim);font-size:.88rem}
+.bitfig{border:1px solid var(--line);border-radius:var(--radius);padding:12px 14px;margin:0 0 16px;background:var(--surface)}
+.bitlab{font-size:.85rem;font-weight:600;margin:0 0 6px}
+.bitbar{display:flex;gap:2px;margin:0 0 8px}
+.bitbar i{display:block;height:22px;border-radius:4px}
+.bitbar .sign{flex:1;background:var(--accent)}
+.bitbar .exp{background:var(--warn)}
+.bitbar .frac{background:var(--surface-2);border:1px solid var(--line)}
+.bitbar.b32 .exp{flex:8}
+.bitbar.b32 .frac{flex:23}
+.bitbar.b16 .exp{flex:5}
+.bitbar.b16 .frac{flex:10}
+.bitnote{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:.78rem;color:var(--text-dim);margin:0 0 6px}
+.bitnote .sw{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:4px;vertical-align:-1px}
+.bitnote .sw.sign{background:var(--accent)}
+.bitnote .sw.exp{background:var(--warn)}
+.bitnote .sw.frac{background:var(--surface-2);border:1px solid var(--line)}
+.bitmono{font-family:ui-monospace,Consolas,monospace;font-size:.74rem;color:var(--text-dim);overflow-wrap:anywhere}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<p><a class="back" href="../index.html">&larr; 목차</a></p>
+
+<header class="site-head">
+<h1>셰이더 기초 ① 숫자를 담는 칸 — float 와 half</h1>
+<p>셰이더의 숫자는 32비트 float 나 16비트 half 칸에 담긴다. 칸이 작으면 값이 클수록 간격이 벌어져, 색은 멀쩡한데 멀리 있는 위치·시간·밝기는 깨진다. 언리얼 단위(cm)로 어디서부터 깨지는지 직접 움직여 본다.</p>
+</header>
+
+<p class="note">시리즈: ① <b>숫자를 담는 칸 — float 와 half</b> · ② GPU 코어와 레지스터(준비 중) · ③ half 가 주는 이득(준비 중) · ④ UE 5.8 에서 half 쓰기(준비 중) · ⑤ 재서 판단하기(준비 중)</p>
+
+<article>
+
+<h2>1. 장면부터 — 셰이더 계산 몇 개를 half 로 바꿨더니</h2>
+
+<p>셰이더의 계산 몇 개를 16비트(half)로 바꿨다. 캐릭터의 색과 노멀은 눈으로 차이를 못 느낀다. 그런데 다른 곳에서 문제가 생긴다.</p>
+
+<ul>
+<li>맵 끝(원점에서 수백 m)의 물체는 위치 계산이 계단처럼 튄다.</li>
+<li>아주 밝은 하늘·라이트 근처에 검은 점이나 번지는 흰 점이 생긴다.</li>
+<li>게임을 오래 켜 둔 뒤 흐르는 물 텍스처가 뚝뚝 끊긴다.</li>
+</ul>
+
+<p><b>같은 half 인데 왜 어떤 값은 괜찮고 어떤 값은 깨지나?</b> 답은 값의 크기에 있다. half 칸은 작아서, 값이 커질수록 담을 수 있는 값 사이의 간격이 벌어진다. 색처럼 0~1 사이에 머무는 값은 간격이 촘촘해 눈에 안 보이고, 위치·시간·밝기처럼 값이 커지는 것은 간격이 벌어져 깨진다.</p>
+
+<p>이 페이지는 그 간격을 직접 움직여 본다. 먼저 칸의 모양(2절), 값이 커질 때 간격이 벌어지는 규칙(3절), 언리얼 단위 cm 로 본 한계(4절)를 보고, 왜 색은 괜찮고 밝기는 깨지는지(5절), 증상별 원인(6절), 무엇을 half 로 두면 되는지(7절)를 정리한다. 셰이더가 무엇인지는 <a href="rbase-frame.html">렌더링 기초 ①편</a>에 있다.</p>
+
+<h2>2. 칸의 모양 — 부호·지수·가수</h2>
+
+<p>부동소수점은 과학적 표기법과 같은 원리다. <code>1.234 × 10³</code> 은 부호(+), 유효숫자(1.234), 지수(3)로 이루어진다. 컴퓨터는 10 대신 2를 써서 <code>1.xxxx × 2^지수</code> 로 저장한다.</p>
+
+<ul>
+<li><b>부호(sign)</b> — 1비트. 양수인지 음수인지.</li>
+<li><b>지수(exponent)</b> — 값의 크기 범위를 정하는 칸. 지수가 크면 아주 큰 값, 작으면 아주 작은 값.</li>
+<li><b>가수(mantissa, fraction)</b> — 유효숫자를 담는 칸. 이 칸의 비트 수가 정밀도를 정한다.</li>
+</ul>
+
+<p>float 와 half 는 같은 구조에서 칸 수만 다르다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th></th><th>float (32비트)</th><th>half (16비트)</th></tr></thead>
+<tbody>
+<tr><td>부호 / 지수 / 가수</td><td>1 / 8 / 23</td><td>1 / 5 / 10</td></tr>
+<tr><td>유효숫자</td><td>약 7자리</td><td>약 3자리</td></tr>
+<tr><td>가장 큰 값</td><td>약 3.4 × 10³⁸</td><td>65,504</td></tr>
+<tr><td>가장 작은 정규값</td><td>약 1.18 × 10⁻³⁸</td><td>약 0.000061 (6.1 × 10⁻⁵)</td></tr>
+<tr><td>그보다 작은 값</td><td>(비정규수)</td><td>0.000061 아래는 정밀도가 급히 떨어지다가 약 0.00000006 아래는 0</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="bitfig">
+  <div class="bitlab">float 32비트 — 1.0 을 담은 모습</div>
+  <div class="bitbar b32" aria-hidden="true"><i class="sign"></i><i class="exp"></i><i class="frac"></i></div>
+  <div class="bitnote"><span><span class="sw sign"></span>부호 1</span><span><span class="sw exp"></span>지수 8</span><span><span class="sw frac"></span>가수 23</span></div>
+  <div class="bitmono">0 · 01111111 · 00000000000000000000000</div>
+  <div class="bitlab" style="margin-top:12px">half 16비트 — 1.0 을 담은 모습</div>
+  <div class="bitbar b16" aria-hidden="true"><i class="sign"></i><i class="exp"></i><i class="frac"></i></div>
+  <div class="bitnote"><span><span class="sw sign"></span>부호 1</span><span><span class="sw exp"></span>지수 5</span><span><span class="sw frac"></span>가수 10</span></div>
+  <div class="bitmono">0 · 01111 · 0000000000</div>
+</div>
+
+<p class="small">막대의 폭은 비트 수에 비례한다. 실제 0/1 칸은 3절 시뮬레이션에 그린다.</p>
+
+<h2>3. 간격 — 값이 커질수록 칸 사이가 벌어진다</h2>
+
+<p>half 를 "떠다니는 소수점"이라고 부르는 이유가 여기에 있다. 가수 칸 수(유효숫자)는 <b>고정</b>이다. 지수가 커지면 그 유효숫자가 담는 단위가 커진다. 그래서 <b>표현 가능한 값 사이의 간격이 값 크기에 비례</b>한다. 값이 2배가 될 때마다 간격도 2배가 된다.</p>
+
+<p>예를 들어 half 로 1 근처 값을 담으면 간격이 약 0.001 이다. 1,000 근처에서는 0.5, 10,000 근처에서는 8 이다. 같은 half 인데 값이 커질수록 칸 사이가 벌어진다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>값</th><th>half 간격</th><th>float 간격</th></tr></thead>
+<tbody>
+<tr><td class="num">0.01</td><td class="num">0.0000076</td><td class="num">0.0000000009</td></tr>
+<tr><td class="num">0.1</td><td class="num">0.000061</td><td class="num">0.0000000075</td></tr>
+<tr><td class="num">0.5</td><td class="num">0.00049</td><td class="num">0.00000006</td></tr>
+<tr><td class="num">1</td><td class="num">0.00098</td><td class="num">0.00000012</td></tr>
+<tr><td class="num">10</td><td class="num">0.0078</td><td class="num">0.00000095</td></tr>
+<tr><td class="num">100</td><td class="num">0.0625</td><td class="num">0.0000076</td></tr>
+<tr><td class="num">1,000</td><td class="num">0.5</td><td class="num">0.000061</td></tr>
+<tr><td class="num">10,000</td><td class="num">8</td><td class="num">0.00098</td></tr>
+<tr><td class="num">50,000</td><td class="num">32</td><td class="num">0.0039</td></tr>
+<tr><td class="num">65,504</td><td>그 위는 <b>inf</b>(무한대)</td><td class="num">0.0039</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>실제로 담아 보면 이렇게 반올림된다.</p>
+
+<ul>
+<li><code>0.1</code> → <code>0.0999756</code></li>
+<li><code>1234.567</code> → <code>1235</code></li>
+<li><code>50000</code> → <code>49984</code> (16 차이)</li>
+<li><code>70000</code> → <code>inf</code></li>
+</ul>
+
+<div class="guessbox">
+<p><b>먼저 예상해 보기.</b> half 에서 1 근처 값의 간격은 약 0.001 이다. 값이 1,000 이면 간격은? (A) 그대로 0.001 &nbsp; (B) 약 1 &nbsp; (C) 0.5</p>
+<details class="guess"><summary>정답 보기</summary>
+<p>(C) 0.5. 값이 2배가 될 때마다 간격도 2배가 된다. 1,000 은 512~1,024 구간에 들어가므로 이 구간의 간격인 0.5(= 2⁻¹)다. 1 근처의 0.00098(2⁻¹⁰)과 비교하면 2⁹ 배 커진 셈이다.</p>
+</details>
+</div>
+
+<h3>그림 1 — 값 하나를 float 칸과 half 칸에 담아 보기</h3>
+
+<p><b>무엇을 보고 있나.</b> 숫자 <code>x</code> 하나를 float(32비트)와 half(16비트)에 담았을 때의 비트 칸이다. 위가 float, 아래가 half 이고, 왼쪽부터 부호·지수·가수다. 오른쪽 readout 이 두 칸에 담긴 값과 간격을 보여 준다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>그림의 요소</th><th>무엇인가</th></tr></thead>
+<tbody>
+<tr><td><b>초록 칸</b></td><td>부호 1비트. 0 이면 양수, 1 이면 음수</td></tr>
+<tr><td><b>주황 칸</b></td><td>지수 — 값의 크기 범위를 정한다</td></tr>
+<tr><td><b>회색 칸</b></td><td>가수 — 유효숫자를 담는다</td></tr>
+<tr><td><b>0 / 1</b></td><td>그 칸에 담긴 비트</td></tr>
+<tr><td><b>inf</b></td><td>지수 칸이 전부 1 이고 가수가 0 — 담을 수 없는 값</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>무엇을 보면 되나.</b> 값을 1 → 1,000 → 10,000 으로 바꿔 보라(아래 「바로 가기」 버튼). <b>half 간격</b>이 0.00098 → 0.5 → 8 로 커진다. 50,000 에서는 담긴 값이 49,984 가 되고, 65,504 를 넘으면 지수 칸이 전부 1 이 되며 <b>inf</b> 가 된다. float 간격은 같은 구간에서 훨씬 촘촘하다는 것도 같이 본다.</p>
+
+<div class="panel">
+  <div class="ctl">
+    <button type="button" id="fhPlay" aria-pressed="true">일시정지</button>
+    <button type="button" id="fhReset">처음으로</button>
+  </div>
+  <div class="sl">
+    <label for="fhX">값 x (로그 눈금)</label>
+    <input type="range" id="fhX" min="0" max="1000" step="1" value="375">
+    <output id="fhXOut">1</output>
+  </div>
+  <div class="ctl" id="fhPresets">
+    <span class="small">바로 가기:</span>
+    <button type="button" data-x="0.1">0.1</button>
+    <button type="button" data-x="1">1</button>
+    <button type="button" data-x="1000">1,000</button>
+    <button type="button" data-x="1000.4">1000.4</button>
+    <button type="button" data-x="10000">10,000</button>
+    <button type="button" data-x="50000">50,000</button>
+    <button type="button" data-x="65504">65,504</button>
+    <button type="button" data-x="70000">70,000</button>
+  </div>
+  <div class="stage" data-sim="float-half">
+    <canvas id="cvFh" aria-label="값 x 하나를 float 32비트와 half 16비트 칸에 담은 모습. 부호·지수·가수 칸이 색으로 나뉘고 각 칸에 0 또는 1 이 적힌다. x 가 커지면 half 의 지수 칸이 바뀌고, 65504 를 넘으면 지수 칸이 전부 1 이 되어 inf 가 된다."></canvas>
+  </div>
+  <div class="readout" id="fhOut"></div>
+  <p class="verdict" id="fhVerdict"></p>
+</div>
+
+<p class="try"><b>해 볼 것.</b> 슬라이더는 로그 눈금이라 딱 떨어지는 값에 멈추기 어렵다. 정확한 값은 「바로 가기」 버튼으로 고른다(누르면 재생이 멈춘다). <b>1</b> → <b>1,000</b> → <b>10,000</b> 버튼을 차례로 누르며 half 간격이 <b>0.00098 → 0.5 → 8</b> 로 커지는 것을 본다. <b>50,000</b> 에서 담긴 값이 <b>49,984</b> 가 되는 것, <b>65,504</b> 를 넘으면 지수 칸이 전부 1 이 되며 <b>inf</b> 가 되는 것도 확인한다.</p>
+
+<h2>4. 언리얼 단위로 보면 — 거리는 cm 다</h2>
+
+<p>언리얼의 거리 단위는 cm 다. 100 m = 10,000 cm. half 로 위치나 거리를 담으면 이렇게 된다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>원점에서</th><th>cm</th><th>half 간격</th></tr></thead>
+<tbody>
+<tr><td>10 m</td><td class="num">1,000</td><td class="num">0.5 cm</td></tr>
+<tr><td>50 m</td><td class="num">5,000</td><td class="num">4 cm</td></tr>
+<tr><td>100 m</td><td class="num">10,000</td><td class="num">8 cm</td></tr>
+<tr><td>200~300 m</td><td class="num">20,000~30,000</td><td class="num">16 cm</td></tr>
+<tr><td>500 m</td><td class="num">50,000</td><td class="num">32 cm</td></tr>
+<tr><td>655.04 m</td><td class="num">65,504</td><td>그 위는 <b>inf</b></td></tr>
+</tbody>
+</table>
+</div>
+
+<p>그래서 위치·거리·깊이는 float 로 둔다. 100 m 에서 8 cm 씩 튀는 위치로는 물체가 계단처럼 움직이고, 655.04 m 를 넘으면 위치 자체를 담을 수 없다.</p>
+
+<p>float 도 무한하지 않다. 원점에서 10 km(1,000,000 cm)면 간격이 0.0625 cm, 100 km(10,000,000 cm)면 1 cm 다. 그래서 UE5 는 아주 넓은 월드를 위해 셰이더에서 월드 위치를 <b>float 두 개(High + Low)</b>로 나눠 든다. UE 5.8 의 엔진 셰이더 <code>DoubleFloat.ush</code> 머리 주석을 요약하면 이렇다.</p>
+
+<ul>
+<li>DF 형은 float 두 개(High·Low)로 된 고정밀 형이다. High 에 값의 핵심을, Low 에 High 에 다 못 담은 나머지 오차를 담는다.</li>
+<li>유효숫자가 2×23 = 46 비트라 float 의 두 배 정밀도다.</li>
+<li>float 보다 느리지만, 일반 GPU 에서는 double 보다 빠르다.</li>
+</ul>
+
+<p>이것이 <b>Large World Coordinates(LWC)</b> 다. 위치를 다룰 때는 <code>LargeWorldCoordinates.ush</code> 의 <code>FLWCVector3</code> 같은 형을 쓴다. 자세한 내용은 9절의 공식 문서로 넘긴다.</p>
+
+<div class="guessbox">
+<p><b>먼저 예상해 보기.</b> 물체가 원점에서 일정한 속도로 멀어진다. 위치를 half 로 담으면 물체는 (A) 처음부터 끝까지 같은 크기로 떨린다 &nbsp; (B) 멀어질수록 점점 크게 튄다 &nbsp; (C) 655 m 까지는 멀쩡하다가 그 뒤에 사라진다</p>
+<details class="guess"><summary>정답 보기</summary>
+<p>(B). half 간격이 거리에 비례해 커지므로 튀는 폭도 멀어질수록 커진다. 그리고 655.04 m 를 넘으면 half 값이 <b>inf</b> 가 되어 위치 자체를 담을 수 없다 — B 와 C 가 섞인 모양이다.</p>
+</details>
+</div>
+
+<h3>그림 2 — 멀어지는 물체의 위치를 float 와 half 로</h3>
+
+<p><b>무엇을 보고 있나.</b> 원점에서 오른쪽으로 일정한 속도로 멀어지는 물체 하나를 두 줄로 본다. 위 줄은 전체 0~700 m 에서 실제 위치(float 로 담은 위치)를, 아래 줄은 현재 위치 주변 64 cm 를 확대해 실제 위치와 half 로 담은 위치를 함께 보여 준다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>그림의 요소</th><th>무엇인가</th></tr></thead>
+<tbody>
+<tr><td><b>초록 원</b></td><td>실제 위치. float 로 담으면 거의 그대로다</td></tr>
+<tr><td><b>주황 네모</b></td><td>half 로 담은 위치</td></tr>
+<tr><td><b>세로 눈금</b></td><td>half 가 담을 수 있는 값. 간격이 벌어질수록 눈금 사이가 넓다</td></tr>
+<tr><td><b>점선</b></td><td>655.04 m — half 로 담을 수 있는 마지막 경계</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>무엇을 보면 되나.</b> 물체가 멀어질수록 초록 원은 부드럽게 흐르는데 주황 네모는 눈금에 붙어 계단처럼 튄다. 시작 거리를 100 m, 500 m 로 바꾸면 네모가 튀는 폭이 8 cm, 32 cm 로 커진다. 655.04 m 를 넘으면 네모 대신 <b>inf</b> 글자가 뜬다.</p>
+
+<div class="panel">
+  <div class="ctl">
+    <button type="button" id="hdPlay" aria-pressed="true">일시정지</button>
+    <button type="button" id="hdReset">처음으로</button>
+  </div>
+  <div class="sl">
+    <label for="hdStart">시작 거리 (m)</label>
+    <input type="range" id="hdStart" min="0" max="600" step="10" value="0">
+    <output id="hdStartOut">0 m</output>
+  </div>
+  <div class="sl">
+    <label for="hdSpeed">이동 속도 (cm/초)</label>
+    <input type="range" id="hdSpeed" min="50" max="3000" step="50" value="1500">
+    <output id="hdSpeedOut">1,500 cm/초</output>
+  </div>
+  <div class="stage" data-sim="half-distance">
+    <canvas id="cvHd" aria-label="원점에서 오른쪽으로 멀어지는 물체. 위 막대는 0~700 m 전체에서 현재 위치를, 아래 확대 창은 현재 위치 주변 64 cm 를 보여 준다. 초록 원은 실제 위치, 주황 네모는 half 로 담은 위치이며, 멀어질수록 네모가 눈금에 붙어 계단처럼 튄다. 65504 cm 를 넘으면 네모 대신 inf 글자가 뜬다."></canvas>
+  </div>
+  <div class="readout" id="hdOut"></div>
+  <p class="verdict" id="hdVerdict"></p>
+</div>
+
+<p class="try"><b>해 볼 것.</b> 시작 거리를 <b>0 → 100 → 500 m</b> 로 바꿔 보라. 100 m 에서는 네모가 <b>8 cm</b> 폭으로, 500 m 에서는 <b>32 cm</b> 폭으로 튄다. 0 m 에서 출발하면 10 m 근처에서 <b>0.5 cm</b> 폭으로 튄다. 속도를 <b>50 cm/초</b> 로 낮추면 500 m 에서 네모가 오래 멈춰 있다가 한 번에 32 cm 뛰는 것이 보인다.</p>
+
+<p class="small">이동은 일정 속도로 멀어지는 예시 모형이다. half 값과 간격은 IEEE 754 binary16 규격으로 계산한 실제 값이다.</p>
+
+<h2>5. 색·노멀·0~1 값은 왜 괜찮나</h2>
+
+<p>색은 0~1 사이에 머문다. half 간격은 1 근처에서 0.00098, 0.5 근처에서 0.00049 다. 화면의 8비트 색 한 칸은 1/255 ≈ 0.0039 다. half 간격이 화면 한 칸보다 4~8배 촘촘하므로 색을 half 로 담아도 눈에 안 보인다.</p>
+
+<p>노멀(-1~1), 0~1 마스크, 거칠기(roughness), <code>saturate</code>(0~1 로 자르는 함수) 뒤 값도 같은 이유로 충분하다. 이 값들은 범위가 좁고, 3자리 유효숫자면 화면에서 구분되지 않는다.</p>
+
+<p>단 <b>밝기(HDR)는 다르다.</b> 하늘·라이트 밝기는 아주 큰 값이 곱해질 수 있다. 65,504 를 넘으면 <b>inf</b>, inf − inf 나 0 × inf 는 <b>NaN</b>(숫자 아님)이 되고, NaN 은 블러·블룸처럼 이웃 픽셀을 섞는 효과를 타고 번진다. 화면에 검은 점이나 번지는 흰 점이 생기는 이유다. 밝기·노출 계산은 float 로 둔다.</p>
+
+<p><b>아주 작은 값도 위험하다.</b> 0.000061 아래는 정밀도가 급히 떨어지고 결국 0 이 된다. 그 값으로 나누면 0 나누기 → inf 다. 그래서 작은 값으로 나누는 식은 float 로 두거나, 나누기 전에 최소값을 둔다. 예: <code>max(x, 0.000061)</code>.</p>
+
+<h2>6. 깨지는 장면</h2>
+
+<p>증상이 비슷해도 원인이 되는 값은 다르다. 아래 표의 계산을 보면 어느 값이 half 로 잘못 담겼는지 좁힐 수 있다.</p>
+
+<div class="tablewrap">
+<table class="wide">
+<thead><tr><th>증상</th><th>원인</th><th>계산</th><th>해결</th></tr></thead>
+<tbody>
+<tr><td>멀리 갈수록 물체·그림자가 떨리거나 계단</td><td>위치·거리를 half</td><td>100 m 에서 간격 8 cm</td><td>위치·거리는 float</td></tr>
+<tr><td>텍스처를 많이 반복(타일링)한 바닥이 뭉개지고 계단</td><td>UV 를 half</td><td>UV 100 에서 간격 0.0625. 1024 픽셀 텍스처라면 한 번에 64 텍셀씩 건너뜀</td><td>UV 는 float</td></tr>
+<tr><td>흐르는 물·패너가 오래 켜 둘수록 끊긴다</td><td>시간(초)을 half</td><td>1,000 초(약 17분)에 간격 0.5 초, 3,600 초(1시간)에 2 초, 65,504 초(약 18시간)를 넘으면 inf</td><td>시간은 float, 또는 <code>frac(Time / 주기)</code> 로 작은 범위로 만든 뒤 계산</td></tr>
+<tr><td>검은 점·번지는 흰 점</td><td>밝기가 65,504 를 넘어 inf</td><td>inf − inf, 0 × inf → NaN 이 블룸·블러를 타고 번짐</td><td>밝기·노출 계산은 float</td></tr>
+<tr><td>거의 같은 큰 수끼리 빼면 엉뚱한 값</td><td>큰 수를 half 로</td><td>1000.4 − 1000.0 → 1000.4 가 1000.5 로 반올림돼 결과가 0.4 가 아니라 0.5</td><td>큰 수끼리 빼는 식은 float</td></tr>
+</tbody>
+</table>
+</div>
+
+<p class="note">표의 계산은 half 간격표(3절)와 반올림 예에서 그대로 온 값이다. "1,000 초에 0.5 초"는 시간이 1,000 초일 때 half 간격이 0.5 초라는 뜻이다.</p>
+
+<h2>7. 언제 무엇을 half 로 두나</h2>
+
+<p>기준은 값의 범위와 필요한 유효숫자다. 아래 표를 기본으로 두고, 예외를 만나면 그 값만 float 로 올린다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>float 로 둔다</th><th>half 로 써도 된다</th></tr></thead>
+<tbody>
+<tr><td>위치, UV, 시간, 깊이·거리</td><td>색, 노멀</td></tr>
+<tr><td>라이트·하늘 밝기(큰 값이 곱해짐)</td><td>0~1 마스크, saturate 뒤 값</td></tr>
+<tr><td>아주 작은 값(노출값, 아주 완만한 기울기)</td><td>거칠기, 조명 계수</td></tr>
+<tr><td>해시 노이즈, 큰 지수(pow·exp)</td><td>가중치 합이 1 인 평균(블러 샘플 합)</td></tr>
+<tr><td>거의 같은 큰 수끼리 빼기</td><td></td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>판단 질문 한 줄.</b> "이 값의 범위가 0~수십 안에 있고, 3자리 유효숫자면 충분한가?" 그렇다면 half 로 써도 된다. 범위가 수백~수만으로 커지거나, 작은 차이를 살려야 하거나, 큰 값이 곱해지는 식이면 float 로 둔다.</p>
+
+<p>셰이더에서 변수 형을 <code>float</code> 에서 <code>half</code> 로 바꾸는 것은 이 표를 보고 고른 뒤에 한다. 위치·UV·시간은 그대로 두고 색·노멀부터 바꾸는 것이 안전하다.</p>
+
+<h2>8. 그럼 왜 half 를 쓰나</h2>
+
+<p>half 는 칸이 반이라 GPU 가 같은 시간에 더 많이 계산하고, 칸을 덜 써서 동시에 더 많은 픽셀을 돌리고, 옮기는 데이터가 준다. 특히 모바일에서 전력·발열이 준다. 이 이득이 어디서 오는지는 ② GPU 코어와 레지스터(준비 중)에서 다룬다.</p>
+
+<h2>9. 공식 문서</h2>
+
+<ul>
+<li><a href="https://dev.epicgames.com/documentation/en-us/unreal-engine/large-world-coordinates-in-unreal-engine-5">Large World Coordinates in Unreal Engine 5</a> — UE5 가 넓은 월드에서 위치 정밀도를 지키는 방법.</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/dx-graphics-hlsl-scalar">HLSL 스칼라 자료형</a> — <code>float</code>, <code>half</code> 등 스칼라 형의 크기와 범위.</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/using-hlsl-minimum-precision">Using HLSL Minimum Precision</a> — <code>min16float</code> 같은 최소 정밀도 형.</li>
+<li><a href="https://en.wikipedia.org/wiki/Half-precision_floating-point_format">Half-precision floating-point format</a> — 16비트 부동소수점 규격 설명. 위키백과 참고 자료이며 공식 문서가 아니다.</li>
+</ul>
+
+</article>
+
+<footer class="site-foot">
+<p>이 편은 셰이더에서 숫자를 담는 칸(float·half)의 정밀도를 다뤘다. 다음 편은 GPU 코어와 레지스터다.</p>
+</footer>
+
+</div>
+
+<script>
+/* IEEE 754 binary16 변환과 간격 계산.
+   float32 비트를 거쳐 half 비트로 바꾸며, 정규수·비정규수·inf 를 모두 다룬다.
+   반올림은 가장 가까운 짝수(round-to-nearest-even)다. */
+var FH = (function(){
+  'use strict';
+  var f32 = new Float32Array(1), u32 = new Uint32Array(f32.buffer);
+
+  function floatBits(x){ f32[0] = x; return u32[0] >>> 0; }
+
+  function toHalfBits(x){
+    f32[0] = x;
+    var b = u32[0] >>> 0;
+    var sign = (b >>> 16) & 0x8000;
+    var exp = (b >>> 23) & 0xff;
+    var mant = b & 0x7fffff;
+    if (exp === 0xff) return (sign | 0x7c00 | (mant ? 0x200 : 0)) & 0xffff;
+    var e = exp - 127 + 15;
+    if (e >= 0x1f) return (sign | 0x7c00) & 0xffff;
+    if (e <= 0){
+      if (e < -10) return sign & 0xffff;
+      mant |= 0x800000;
+      var shift = 14 - e;
+      var mask = (1 << shift) - 1;
+      var half = mant >>> shift;
+      var rem = mant & mask;
+      var halfway = 1 << (shift - 1);
+      if (rem > halfway || (rem === halfway && (half & 1))) half++;
+      return (sign | half) & 0xffff;
+    }
+    var m = mant >>> 13;
+    var r = mant & 0x1fff;
+    if (r > 0x1000 || (r === 0x1000 && (m & 1))) m++;
+    if (m === 0x400){ m = 0; e++; if (e >= 0x1f) return (sign | 0x7c00) & 0xffff; }
+    return (sign | (e << 10) | m) & 0xffff;
+  }
+
+  function halfBitsToNumber(b){
+    var sign = (b & 0x8000) ? -1 : 1;
+    var exp = (b >>> 10) & 0x1f;
+    var mant = b & 0x3ff;
+    if (exp === 0x1f) return mant ? NaN : sign * Infinity;
+    if (exp === 0) return sign * mant * Math.pow(2, -24);
+    return sign * (1 + mant / 1024) * Math.pow(2, exp - 15);
+  }
+
+  function gapHalf(x){
+    if (!isFinite(x)) return Infinity;
+    var a = Math.abs(x);
+    if (a > 65504) return Infinity;
+    if (a < Math.pow(2, -14)) return Math.pow(2, -24);
+    return Math.pow(2, Math.floor(Math.log2(a)) - 10);
+  }
+
+  function gapFloat(x){
+    if (!isFinite(x) || x === 0) return NaN;
+    return Math.pow(2, Math.floor(Math.log2(Math.abs(x))) - 23);
+  }
+
+  function trimZeros(s){
+    if (s.indexOf('.') >= 0) s = s.replace(/0+$/, '').replace(/\.$/, '');
+    return s;
+  }
+  function groupInt(s){
+    if (s.indexOf('e') >= 0) return s;
+    var neg = s.charAt(0) === '-';
+    if (neg) s = s.slice(1);
+    var dot = s.indexOf('.');
+    var ip = dot >= 0 ? s.slice(0, dot) : s;
+    var rest = dot >= 0 ? s.slice(dot) : '';
+    if (ip.length >= 4) ip = ip.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    return (neg ? '-' : '') + ip + rest;
+  }
+  function fmt(v, sig){
+    if (v === Infinity) return 'inf';
+    if (v === -Infinity) return '-inf';
+    if (!isFinite(v)) return '—';
+    if (v === 0) return '0';
+    var a = Math.abs(v);
+    var s;
+    if (a >= 1e7 || a < 1e-12){
+      s = v.toExponential(Math.max(0, sig - 1));
+      var parts = s.split('e');
+      return trimZeros(parts[0]) + 'e' + parts[1];
+    }
+    if (a < 1e-5){
+      var dec = Math.min(14, Math.ceil(-Math.log10(a)) + sig - 1);
+      s = trimZeros(v.toFixed(dec));
+    } else {
+      s = trimZeros(v.toPrecision(sig));
+    }
+    return groupInt(s);
+  }
+
+  return { floatBits: floatBits, toHalfBits: toHalfBits, halfBitsToNumber: halfBitsToNumber,
+           gapHalf: gapHalf, gapFloat: gapFloat, fmt: fmt };
+})();
+</script>
+
+<script>
+/* 값 탐색기 — x 를 float·half 칸에 담고, 담긴 값과 간격을 보여 준다. */
+function initFloatHalf(){
+  if (!window.Viz || !window.FH) return;
+  var btnPlay = document.getElementById('fhPlay');
+  var btnReset = document.getElementById('fhReset');
+  var slider = document.getElementById('fhX');
+  var sliderOut = document.getElementById('fhXOut');
+  var out = document.getElementById('fhOut');
+  var verdict = document.getElementById('fhVerdict');
+  if (!btnPlay || !btnReset || !slider || !sliderOut || !out || !verdict) return;
+
+  var sx = 375;                                  // 내부 눈금 0~1000, x = 10^(-3 + 8*s/1000)
+  var reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  var loop = null;
+
+  var xExact = null;                             // 바로 가기 버튼으로 고른 정확한 값 (슬라이더·재생이 움직이면 지운다)
+  function currentX(){ return xExact !== null ? xExact : Math.pow(10, -3 + 8 * sx / 1000); }
+  function cell(k, v, tone, over){
+    return '<div class="cell' + (over ? ' over' : '') + '"><span class="k">' + k + '</span>' +
+           '<span class="v" style="color:var(--' + tone + ')">' + v + '</span></div>';
+  }
+
+  function update(){
+    var x = currentX();
+    var inf = x > 65504;
+    var h = inf ? Infinity : FH.halfBitsToNumber(FH.toHalfBits(x));
+    var g = FH.gapHalf(x);
+    var err = inf ? NaN : x - h;
+    var rel = inf ? NaN : Math.abs(err) / x * 100;
+    var fg = FH.gapFloat(x);
+
+    sliderOut.textContent = FH.fmt(x, 6);
+    out.innerHTML =
+      cell('half 에 담긴 값', inf ? 'inf' : FH.fmt(h, 6), inf ? 'warn' : 'text', inf) +
+      cell('half 간격', inf ? '—' : FH.fmt(g, 2), 'accent') +
+      cell('오차 (x − half 값)', inf ? '—' : FH.fmt(err, 3), 'text-dim') +
+      cell('상대 오차', inf ? '—' : FH.fmt(rel, 2) + ' %', 'text-dim') +
+      cell('float 간격', FH.fmt(fg, 2), 'text-dim');
+
+    if (inf){
+      verdict.className = 'verdict bad';
+      verdict.textContent = 'x 가 65,504 를 넘었다. half 의 지수 칸이 전부 1 이 되어 inf 가 된다 — 값 자체를 담을 수 없다.';
+    } else if (err === 0){
+      verdict.className = 'verdict ok';
+      verdict.textContent = '이 값은 half 로 정확히 담긴다. 오차 0.';
+    } else {
+      verdict.className = 'verdict';
+      verdict.textContent = '이 값은 가까운 half 값으로 반올림된다. 오차는 half 간격의 절반 이내다.';
+    }
+  }
+
+  var v = Viz.view('cvFh', function(w){ return w < 520 ? 185 : 160; }, function(v){
+    var ctx = v.ctx, w = v.w, h = v.h, c = v.c;
+    if (!(w > 0) || !(h > 0)) return;
+
+    var x = currentX();
+    var fbits = FH.floatBits(x);
+    var hbits = FH.toHalfBits(x);
+    var narrow = w < 520;
+    var pad = 10, x0 = pad + 2;
+    var ch = narrow ? 20 : 26;
+    var cw;
+    if (narrow) cw = (w - 2 * x0 - 15 - 12) / 16;
+    else cw = (w - 2 * x0 - 31 - 12) / 32;
+    if (!(cw > 6)) cw = 6;
+
+    function makeCells(bits, nbits, expStart, fracStart){
+      var cs = [];
+      for (var i = 0; i < nbits; i++){
+        var g = i < expStart ? 0 : (i < fracStart ? 1 : 2);
+        cs.push({ bit: (bits >>> (nbits - 1 - i)) & 1, g: g });
+      }
+      return cs;
+    }
+    function rowXs(cells, left){
+      var xs = [], px = left;
+      for (var i = 0; i < cells.length; i++){
+        if (i > 0) px += (cells[i].g !== cells[i - 1].g) ? 6 : 1;
+        xs.push(px);
+        px += cw;
+      }
+      return xs;
+    }
+    function drawCells(cells, xs, y){
+      for (var i = 0; i < cells.length; i++){
+        var g = cells[i].g;
+        var fill = g === 0 ? c.accent : (g === 1 ? c.warn : c.sf2);
+        Viz.roundRect(ctx, xs[i], y, cw, ch, Math.min(3, cw / 3));
+        ctx.fillStyle = fill; ctx.fill();
+        if (g === 2){ ctx.strokeStyle = c.line; ctx.lineWidth = 1; ctx.stroke(); }
+        if (cw >= 9){
+          Viz.text(ctx, String(cells[i].bit), xs[i] + cw / 2, y + ch / 2,
+                   g === 2 ? c.text : c.sf, Math.min(10, Math.max(9, cw * 0.62)));
+        }
+      }
+    }
+
+    if (!narrow){
+      var fCells = makeCells(fbits, 32, 1, 9);
+      var fxs = rowXs(fCells, x0);
+      var hCells = makeCells(hbits, 16, 1, 6);
+      var hxs = rowXs(hCells, x0);
+      var yf = 34, yh = 104;
+
+      Viz.text(ctx, 'float — 32비트', x0, 14, c.text, 10);
+      Viz.text(ctx, 'x = ' + FH.fmt(x, 6), w - pad, 14, c.accent, 10, 'right');
+      Viz.text(ctx, '부호', fxs[0], yf - 8, c.dim, 9, 'left');
+      Viz.text(ctx, '지수 8', (fxs[1] + fxs[8] + cw) / 2, yf - 8, c.dim, 9, 'center');
+      Viz.text(ctx, '가수 23', (fxs[9] + fxs[31] + cw) / 2, yf - 8, c.dim, 9, 'center');
+      drawCells(fCells, fxs, yf);
+
+      Viz.text(ctx, 'half — 16비트', x0, 84, c.text, 10);
+      Viz.text(ctx, '부호', hxs[0], yh - 8, c.dim, 9, 'left');
+      Viz.text(ctx, '지수 5', (hxs[1] + hxs[5] + cw) / 2, yh - 8, c.dim, 9, 'center');
+      Viz.text(ctx, '가수 10', (hxs[6] + hxs[15] + cw) / 2, yh - 8, c.dim, 9, 'center');
+      drawCells(hCells, hxs, yh);
+    } else {
+      var fCells2 = makeCells(fbits, 32, 1, 9);
+      var allXs = rowXs(fCells2, x0);
+      var row1 = fCells2.slice(0, 16), xs1 = allXs.slice(0, 16);
+      var row2 = fCells2.slice(16), xs2 = [];
+      for (var i2 = 0; i2 < row2.length; i2++) xs2.push(x0 + i2 * (cw + 1));
+      var hCells2 = makeCells(hbits, 16, 1, 6);
+      var hxs2 = rowXs(hCells2, x0);
+      var yf1 = 30, yf2 = 54, yh2 = 120;
+
+      Viz.text(ctx, 'float — 32비트 (16칸씩 두 줄)', x0, 14, c.text, 10);
+      Viz.text(ctx, 'x = ' + FH.fmt(x, 6), w - pad, 14, c.accent, 10, 'right');
+      Viz.text(ctx, '부호', xs1[0], yf1 - 8, c.dim, 9, 'left');
+      Viz.text(ctx, '지수 8', (xs1[1] + xs1[8] + cw) / 2, yf1 - 8, c.dim, 9, 'center');
+      Viz.text(ctx, '가수 23 →', xs1[9], yf1 - 8, c.dim, 9, 'left');
+      drawCells(row1, xs1, yf1);
+      drawCells(row2, xs2, yf2);
+      Viz.text(ctx, '가수 23 (이어짐)', x0, yf2 + ch + 8, c.dim, 9);
+
+      Viz.text(ctx, 'half — 16비트', x0, 102, c.text, 10);
+      Viz.text(ctx, '부호', hxs2[0], yh2 - 8, c.dim, 9, 'left');
+      Viz.text(ctx, '지수 5', (hxs2[1] + hxs2[5] + cw) / 2, yh2 - 8, c.dim, 9, 'center');
+      Viz.text(ctx, '가수 10', (hxs2[6] + hxs2[15] + cw) / 2, yh2 - 8, c.dim, 9, 'center');
+      drawCells(hCells2, hxs2, yh2);
+    }
+
+    if (hbits === 0x7c00){
+      Viz.text(ctx, 'half = inf — 지수 칸이 전부 1, 가수는 0', x0, h - 12, c.warn, 9);
+    } else {
+      Viz.text(ctx, '주황 지수 칸이 크기 범위를, 회색 가수 칸이 유효숫자를 담는다', x0, h - 12, c.dim, 9);
+    }
+  });
+  if (!v) return;
+
+  loop = Viz.animate(v, function(){
+    xExact = null;
+    sx += 1000 / 12 / 60;
+    if (sx > 1000) sx = 0;
+    slider.value = String(Math.round(sx));
+    update();
+  }, { paused: reduce });
+
+  function syncBtn(){
+    var on = !!(loop && loop.playing());
+    btnPlay.textContent = on ? '일시정지' : '재생';
+    btnPlay.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+
+  slider.addEventListener('input', function(){
+    xExact = null;
+    sx = +slider.value;
+    update();
+    v.render();
+  });
+  var presets = document.querySelectorAll('#fhPresets button[data-x]');
+  for (var pi = 0; pi < presets.length; pi++){
+    presets[pi].addEventListener('click', function(){
+      var val = +this.getAttribute('data-x');
+      if (!(val > 0)) return;
+      if (loop && loop.playing()){ loop.pause(); syncBtn(); }
+      xExact = val;
+      sx = Math.max(0, Math.min(1000, (3 + Math.log10(val)) / 8 * 1000));
+      slider.value = String(Math.round(sx));
+      update();
+      v.render();
+    });
+  }
+  btnPlay.addEventListener('click', function(){
+    if (!loop) return;
+    if (loop.playing()) loop.pause(); else loop.play();
+    syncBtn();
+  });
+  btnReset.addEventListener('click', function(){
+    xExact = null;
+    sx = 375;
+    slider.value = '375';
+    v.t = 0;
+    update();
+    v.render();
+  });
+
+  update();
+  v.render();
+  syncBtn();
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initFloatHalf);
+else initFloatHalf();
+</script>
+
+<script>
+/* 멀어지는 물체 — 실제 위치(float)와 half 로 담은 위치를 64 cm 확대 창에서 비교한다. */
+function initHalfDistance(){
+  if (!window.Viz || !window.FH) return;
+  var btnPlay = document.getElementById('hdPlay');
+  var btnReset = document.getElementById('hdReset');
+  var start = document.getElementById('hdStart');
+  var startOut = document.getElementById('hdStartOut');
+  var speed = document.getElementById('hdSpeed');
+  var speedOut = document.getElementById('hdSpeedOut');
+  var out = document.getElementById('hdOut');
+  var verdict = document.getElementById('hdVerdict');
+  if (!btnPlay || !btnReset || !start || !startOut || !speed || !speedOut || !out || !verdict) return;
+
+  var startM = 0, speedCm = 1500, p = 0;
+  var reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  var loop = null;
+
+  function cell(k, v, tone, over){
+    return '<div class="cell' + (over ? ' over' : '') + '"><span class="k">' + k + '</span>' +
+           '<span class="v" style="color:var(--' + tone + ')">' + v + '</span></div>';
+  }
+
+  function update(){
+    var inf = p > 65504;
+    var hv = inf ? Infinity : FH.halfBitsToNumber(FH.toHalfBits(p));
+    var g = FH.gapHalf(p);
+    startOut.textContent = startM + ' m';
+    speedOut.textContent = FH.fmt(speedCm, 6) + ' cm/초';
+    out.innerHTML =
+      cell('실제 위치', (p / 100).toFixed(2) + ' m', 'accent') +
+      cell('half 위치', inf ? 'inf' : FH.fmt(hv / 100, 6) + ' m', inf ? 'warn' : 'text', inf) +
+      cell('오차', inf ? '—' : FH.fmt(p - hv, 3) + ' cm', 'text-dim') +
+      cell('half 간격', inf ? '—' : FH.fmt(g, 3) + ' cm', 'accent');
+
+    if (inf){
+      verdict.className = 'verdict bad';
+      verdict.textContent = '위치가 65,504 cm(655.04 m)를 넘어 half 값이 inf 가 되었다. half 로는 위치 자체를 담을 수 없다.';
+    } else if (g >= 1){
+      verdict.className = 'verdict';
+      verdict.textContent = 'half 간격이 ' + FH.fmt(g, 3) + ' cm 다. 위치가 눈금에 붙어 계단처럼 튄다.';
+    } else {
+      verdict.className = 'verdict ok';
+      verdict.textContent = 'half 간격이 ' + FH.fmt(g, 3) + ' cm 로 아직 작다. 이 거리에서는 튐이 눈에 띄지 않는다.';
+    }
+  }
+
+  var v = Viz.view('cvHd', function(w){ return w < 520 ? 215 : 200; }, function(v){
+    var ctx = v.ctx, w = v.w, h = v.h, c = v.c;
+    if (!(w > 0) || !(h > 0)) return;
+
+    var pad = 12, x0 = pad, x1 = w - pad;
+    var barY = 52;
+    var inf = p > 65504;
+    var g = FH.gapHalf(p);
+
+    function xm(m){
+      var t = Math.max(0, Math.min(700, m)) / 700;
+      return x0 + t * (x1 - x0);
+    }
+
+    Viz.text(ctx, '전체 — 0 ~ 700 m', x0, 14, c.text, 10);
+    Viz.text(ctx, '물체는 오른쪽으로 멀어진다', x1, 14, c.dim, 9, 'right');
+
+    ctx.strokeStyle = c.line; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(x0, barY); ctx.lineTo(x1, barY); ctx.stroke();
+
+    for (var m = 0; m <= 700; m += 100){
+      var tx = xm(m);
+      ctx.strokeStyle = c.line; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(tx, barY); ctx.lineTo(tx, barY + 5); ctx.stroke();
+      Viz.text(ctx, String(m), tx, 68, c.dim, 9, m === 0 ? 'left' : (m === 700 ? 'right' : 'center'));
+    }
+
+    var bx = xm(655.04);
+    ctx.setLineDash([4, 4]); ctx.strokeStyle = c.warn; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(bx, barY - 18); ctx.lineTo(bx, barY + 12); ctx.stroke();
+    ctx.setLineDash([]);
+    Viz.text(ctx, 'inf 경계 655.04 m', bx - 4, 30, c.warn, 9, 'right');
+
+    var px = xm(p / 100);
+    ctx.beginPath(); ctx.arc(px, barY, 6, 0, Math.PI * 2);
+    ctx.fillStyle = c.accent; ctx.fill();
+
+    Viz.text(ctx, '확대 창 — 폭 64 cm', x0, 100, c.text, 10);
+    Viz.text(ctx, inf ? 'half 간격 —' : 'half 간격 ' + FH.fmt(g, 3) + ' cm',
+             x1, 100, inf ? c.warn : c.accent, 9, 'right');
+
+    var zx0 = x0 + 6, zx1 = x1 - 6, zy = 142;
+    var z0 = Math.max(0, p - 32), z1 = z0 + 64;
+    function xz(val){ return zx0 + (val - z0) / 64 * (zx1 - zx0); }
+
+    ctx.strokeStyle = c.line; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(zx0, zy); ctx.lineTo(zx1, zy); ctx.stroke();
+
+    if (!inf && g >= 0.5){
+      var center = FH.toHalfBits(p);
+      var startBits = center > 64 ? center - 64 : 0;
+      for (var k = 0; k < 128; k++){
+        var val = FH.halfBitsToNumber(startBits + k);
+        if (!isFinite(val)) break;
+        if (val >= z0 && val <= z1){
+          var tx2 = xz(val);
+          ctx.strokeStyle = c.line; ctx.lineWidth = 1;
+          ctx.beginPath(); ctx.moveTo(tx2, zy - 10); ctx.lineTo(tx2, zy + 10); ctx.stroke();
+        }
+      }
+    } else if (!inf){
+      ctx.fillStyle = c.sf2;
+      ctx.fillRect(zx0, zy - 4, zx1 - zx0, 8);
+      Viz.text(ctx, '간격이 너무 촘촘해 띠로 보임', (zx0 + zx1) / 2, 122, c.dim, 9, 'center');
+    } else {
+      Viz.text(ctx, 'inf — 위치를 담을 수 없음', (zx0 + zx1) / 2, 122, c.warn, 10, 'center');
+    }
+
+    if (!inf){
+      var hv2 = FH.halfBitsToNumber(FH.toHalfBits(p));
+      var ax = xz(p), hx = xz(hv2);
+      ctx.strokeStyle = c.dim; ctx.lineWidth = 1; ctx.globalAlpha = 0.5;
+      ctx.beginPath(); ctx.moveTo(ax, zy); ctx.lineTo(hx, zy); ctx.stroke();
+      ctx.globalAlpha = 1;
+
+      Viz.roundRect(ctx, hx - 6, zy - 6, 12, 12, 2);
+      ctx.strokeStyle = c.warn; ctx.lineWidth = 2; ctx.stroke();
+
+      ctx.beginPath(); ctx.arc(ax, zy, 4.5, 0, Math.PI * 2);
+      ctx.fillStyle = c.accent; ctx.fill();
+    } else {
+      ctx.beginPath(); ctx.arc(xz(p), zy, 4.5, 0, Math.PI * 2);
+      ctx.fillStyle = c.accent; ctx.fill();
+    }
+
+    Viz.text(ctx, FH.fmt(z0, 5) + ' cm', zx0, 166, c.dim, 9, 'left');
+    Viz.text(ctx, FH.fmt(z1, 5) + ' cm', zx1, 166, c.dim, 9, 'right');
+
+    Viz.text(ctx, '위: 전체 0~700 m · 아래: 현재 위치 주변 64 cm', w / 2, h - 10, c.dim, 9, 'center');
+  });
+  if (!v) return;
+
+  loop = Viz.animate(v, function(){
+    p += speedCm / 60;
+    if (p >= 70000) p = startM * 100;
+    update();
+  }, { paused: reduce });
+
+  function syncBtn(){
+    var on = !!(loop && loop.playing());
+    btnPlay.textContent = on ? '일시정지' : '재생';
+    btnPlay.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+
+  start.addEventListener('input', function(){
+    startM = +start.value;
+    p = startM * 100;
+    update();
+    v.render();
+  });
+  speed.addEventListener('input', function(){
+    speedCm = +speed.value;
+    update();
+    v.render();
+  });
+  btnPlay.addEventListener('click', function(){
+    if (!loop) return;
+    if (loop.playing()) loop.pause(); else loop.play();
+    syncBtn();
+  });
+  btnReset.addEventListener('click', function(){
+    startM = 0; speedCm = 1500; p = 0;
+    start.value = '0'; speed.value = '1500';
+    v.t = 0;
+    update();
+    v.render();
+  });
+
+  update();
+  v.render();
+  syncBtn();
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initHalfDistance);
+else initHalfDistance();
+</script>
+
+</body>
+</html>
