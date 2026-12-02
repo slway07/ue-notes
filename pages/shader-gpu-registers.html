@@ -1,0 +1,1126 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>셰이더 기초 ② GPU 코어와 레지스터 — 동시에 몇 픽셀을 올리나</title>
+<meta name="note-title" content="셰이더 기초 ② GPU 코어와 레지스터 — 동시에 몇 픽셀을 올리나">
+<meta name="note-summary" content="GPU 는 같은 명령을 여러 픽셀에 한꺼번에 실행하고, 텍스처를 기다리는 동안 다른 픽셀로 넘어가 기다림을 가린다. 한 코어에 몇 픽셀을 올릴 수 있는지는 셰이더가 쓰는 레지스터 수가 정한다. 레지스터가 모자라면 메모리로 내보내는 스필이 생긴다.">
+<meta name="note-tags" content="Shader, Basics, GPU, Registers, Occupancy, LatencyHiding">
+<meta name="note-order" content="2">
+<meta name="note-category" content="셰이더 기초">
+<link rel="stylesheet" href="../assets/style.css?v=440c6c87">
+<script src="../assets/viz.js?v=1f25acfe"></script>
+<style>
+.note{font-size:.85rem;color:var(--text-dim);margin:8px 0 18px;line-height:1.6}
+.tablewrap{overflow-x:auto;margin:0 0 16px}
+.tablewrap table{margin:0}
+.tablewrap table.wide{min-width:560px}
+.tablewrap th{white-space:nowrap}
+.stage canvas{touch-action:none}
+.num{font-family:ui-monospace,Consolas,monospace;font-size:.85rem}
+.guessbox{border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:var(--radius);padding:10px 14px;margin:0 0 18px;background:var(--surface)}
+.guessbox p{margin:0 0 8px;font-size:.92rem}
+.guessbox p:last-child{margin-bottom:0}
+details.guess{border-top:1px solid var(--line);padding-top:6px;margin-top:6px;font-size:.9rem}
+details.guess summary{cursor:pointer;color:var(--accent);font-weight:600}
+details.guess p{margin:8px 0 0;color:var(--text-dim);font-size:.88rem}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<p><a class="back" href="../index.html">&larr; 목차</a></p>
+
+<header class="site-head">
+<h1>셰이더 기초 ② GPU 코어와 레지스터 — 동시에 몇 픽셀을 올리나</h1>
+<p>GPU 는 같은 명령을 여러 픽셀에 한꺼번에 실행하고, 텍스처를 기다리는 동안 다른 픽셀로 넘어가 기다림을 가린다. 한 코어에 몇 픽셀을 올릴 수 있는지는 셰이더가 쓰는 레지스터 수가 정한다. 레지스터가 모자라면 메모리로 내보내는 스필이 생긴다.</p>
+</header>
+
+<p class="note">시리즈: ① <a href="shader-float-half.html">숫자를 담는 칸 — float 와 half</a> · ② <b>GPU 코어와 레지스터</b> · ③ <a href="shader-half-benefits.html">half 가 주는 이득</a> · ④ UE 5.8 에서 half 쓰기(준비 중) · ⑤ 재서 판단하기(준비 중)</p>
+
+<article>
+
+<h2>1. 장면부터 — 계산은 그대로인데 빨라졌다</h2>
+
+<p>바닥 재질의 픽셀 셰이더가 있다. 노멀 맵을 읽고, 디테일 텍스처를 한 장 더 읽고, 안개 색을 섞는다. 여기에 조명 계산 몇 개가 붙는다.</p>
+
+<p>계산식은 그대로 두고 <b>중간값 몇 개를 줄였더니</b> 프레임이 조금 가벼워졌다. 어떤 날은 중간값을 <code>half</code> 로 바꿨더니(<a href="shader-float-half.html">①편</a>) 같은 일이 일어났다. 곱셈과 덧셈의 수는 그대로인데 왜 빨라졌나?</p>
+
+<p>답은 <b>한 코어에 동시에 올라가는 픽셀 수</b>에 있다. 그 수가 늘면 텍스처를 기다리는 동안 다른 픽셀을 계산할 수 있어서, 노는 시간이 줄어든다. 이 페이지는 그 구조를 본다.</p>
+
+<ul>
+<li><b>GPU 는 어떻게 여러 픽셀을 한꺼번에 계산하나</b> (2절)</li>
+<li><b>레지스터가 왜 동시 픽셀 수를 정하나</b> (3절)</li>
+<li><b>기다림을 어떻게 가리나</b> (4절 — 이 페이지의 핵심)</li>
+<li><b>레지스터가 모자라면 무슨 일이 생기나</b> (5절)</li>
+</ul>
+
+<h2>2. CPU 와 GPU — 소수의 강한 일꾼과 같은 동작을 하는 많은 일꾼</h2>
+
+<p>CPU 는 코어가 몇 개 안 되지만, 코어 하나가 복잡한 일을 빠르게 처리한다. 분기 예측, 넓은 캐시, 명령 하나를 여러 단계로 나눠 겹쳐 실행하는 장치가 붙어 있다. 게임 로직, 물리, 로딩처럼 <b>다음에 무슨 일이 생길지 모르는 일</b>에 강하다.</p>
+
+<p>GPU 는 반대다. 코어 하나는 단순하지만 그런 코어가 아주 많다. 픽셀 셰이더는 화면의 픽셀마다 <b>똑같은 계산</b>을 한다 — 노멀을 읽고, 조명을 곱하고, 색을 더한다. 갈래가 거의 없고 데이터만 다른 일에 GPU 가 잘 맞는다.</p>
+
+<p class="note">픽셀 셰이더가 무엇이고 한 프레임이 어떤 순서로 그려지는지는 <a href="rbase-frame.html">렌더링 기초 ①편 — 한 프레임이 그려지는 길</a>에 있다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th></th><th>CPU</th><th>GPU</th></tr></thead>
+<tbody>
+<tr><td>코어 수</td><td>적다</td><td>아주 많다</td></tr>
+<tr><td>코어 하나</td><td>복잡하고 강함</td><td>단순하고 작음</td></tr>
+<tr><td>잘하는 일</td><td>갈래가 많은 일, 순서가 중요한 일</td><td>같은 계산을 많은 데이터에</td></tr>
+<tr><td>기다림을 다루는 법</td><td>캐시·추측 실행으로 기다림 자체를 줄임</td><td>기다리는 동안 다른 일로 넘어가 기다림을 가림</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>워프 — 같은 명령을 받는 픽셀 묶음</h3>
+
+<p>GPU 는 픽셀(스레드) 하나를 따로 움직이지 않는다. 여러 스레드를 <b>한 묶음</b>으로 묶어, <b>같은 명령을 동시에</b> 실행한다. 묶음의 이름은 제조사마다 다르다 — NVIDIA 는 워프(warp), AMD 는 웨이브(wave), Apple 의 Metal 은 SIMD 그룹(SIMD-group)이라 부른다.</p>
+
+<p>비유하면 선생님 한 명이 교실에 "다 같이 곱해!" 하고 외치는 것과 같다. 학생 16 명이 각자 자기 숫자로 동시에 곱한다. 선생님은 명령을 한 번 외쳤지만 계산은 16 개가 끝난다.</p>
+
+<p>Arm 의 Valhall 셰이더 코어 가이드는 Valhall 이 <b>16 폭 워프</b>로 동작한다고 적는다. 같은 가이드는 fp16 값을 SIMD 명령으로 묶어 32비트 처리 레인을 채울 수 있다고도 적는다 — half 두 개가 레인 하나를 나눠 쓰는 것이다. 이 이야기는 6절에서 다시 나온다.</p>
+
+<h3>그림 1 — 한 명령이 16 픽셀에 동시에</h3>
+
+<p><b>무엇을 보고 있나.</b> 왼쪽은 셰이더 명령 네 줄, 오른쪽은 지금 처리 중인 워프의 픽셀 칸이다. 화살표가 지금 실행 중인 명령을 가리키고, 그 순간 워프의 픽셀 칸이 <b>모두 같이</b> 깜빡이며 값을 바꾼다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>그림의 요소</th><th>무엇인가</th></tr></thead>
+<tbody>
+<tr><td><b>왼쪽 명령 네 줄</b></td><td>픽셀 셰이더가 하는 일. <code>c = tex(uv)</code> 는 텍스처를 읽어 색 c 에 담는다</td></tr>
+<tr><td><b>화살표</b></td><td>지금 실행 중인 명령. 워프 전체가 이 한 줄을 같이 실행한다</td></tr>
+<tr><td><b>픽셀 칸</b></td><td>이 워프에 든 픽셀. 칸 안의 숫자는 그 픽셀의 색 값(예시)이다</td></tr>
+<tr><td><b>초록으로 깜빡임</b></td><td>그 명령이 지금 이 칸들에 동시에 적용되는 중</td></tr>
+<tr><td><b>아래 readout</b></td><td>명령 한 번에 처리하는 픽셀 수, 끝난 픽셀 수, 실행한 명령 수</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>무엇을 보면 되나.</b> 기본 폭 16 에서 워프 하나가 명령 네 줄을 지나면 픽셀 16 개가 끝난다. 네 줄이 <b>한 번에 한 줄씩</b> 내려가는 것과, 각 줄에서 <b>16 칸이 동시에</b> 바뀌는 것을 같이 보라. 폭을 4 로 줄이면 명령 한 번에 4 칸만 바뀌고, 같은 64 픽셀을 끝내는 데 명령이 훨씬 많이 필요하다.</p>
+
+<div class="guessbox">
+<p><b>먼저 예상해 보기.</b> 워프 폭이 16 이고 명령이 4줄이면, 64 픽셀을 처리하는 데 명령을 몇 번 실행하나? (A) 4 &nbsp; (B) 16 &nbsp; (C) 256</p>
+<details class="guess"><summary>정답 보기</summary>
+<p>(B) 16. 픽셀 64 개는 워프 4 개다. 워프 하나가 명령 4 줄을 실행하므로 4 × 4 = 16 번이다. 폭이 16 이면 명령 한 번에 픽셀 16 개가 같이 계산된다.</p>
+</details>
+</div>
+
+<div class="panel">
+  <div class="ctl">
+    <button type="button" id="wpPlay" aria-pressed="true">일시정지</button>
+    <button type="button" id="wpReset">처음으로</button>
+  </div>
+  <div class="sl">
+    <label for="wpWidth">워프 폭 (픽셀 수)</label>
+    <input type="range" id="wpWidth" min="0" max="3" step="1" value="2">
+    <output id="wpWidthOut">16</output>
+  </div>
+  <div class="stage" data-sim="warp-simd"><canvas id="cvWarp" aria-label="왼쪽에 셰이더 명령 네 줄, 오른쪽에 지금 처리 중인 워프의 픽셀 칸이 있다. 화살표가 명령을 한 줄씩 내려가고, 그때마다 워프의 픽셀 칸이 모두 같이 깜빡이며 값을 바꾼다. 워프 폭을 바꾸면 한 명령에 처리하는 칸 수가 바뀐다."></canvas></div>
+  <div class="readout" id="wpOut"></div>
+  <p class="verdict" id="wpVerdict"></p>
+</div>
+
+<p class="try"><b>해 볼 것.</b> 폭 <b>16</b> 으로 두고 워프 하나가 끝날 때까지 보라. 명령은 4 번 실행되고 픽셀 16 개가 끝난다. 이제 폭을 <b>4</b> 로 줄여 보라. 명령 한 번에 4 칸만 바뀌어, 같은 64 픽셀을 끝내는 데 명령이 4 배 필요하다. 폭 <b>32</b> 로 늘리면 명령 한 번에 32 칸이 바뀐다 — 한 명령이 더 많은 픽셀을 먹는다.</p>
+
+<p class="small">워프 폭과 픽셀 수는 개념을 보이기 위한 예시값이다. 실제 워프 폭은 GPU 세대·제조사마다 다르다.</p>
+
+<h2>3. 레지스터 — 계산 중인 값을 들고 있는 칸</h2>
+
+<p>셰이더가 계산하는 동안 중간값을 어딘가에 들고 있어야 한다. 텍스처에서 읽은 색, 보간된 노멀, 조명 계수, 곱한 결과…. 이 값을 담아 두는 <b>코어 안의 아주 작고 아주 빠른 칸</b>이 레지스터(register)다. 메모리에서 다시 읽지 않아도 되니, 레지스터를 읽고 쓰는 것은 거의 공짜에 가깝다.</p>
+
+<p>문제는 <b>칸 수가 정해져 있다</b>는 것이다. 코어 하나가 가진 레지스터 칸 전체를 <b>레지스터 파일</b>이라고 부른다. 새 스레드(픽셀)가 코어에 올라갈 때마다 그중 일부를 <b>자기 몫으로 떼어 간다</b>. 스레드 하나가 칸을 많이 쓰면 코어에 올릴 수 있는 스레드 수가 줄고, 적게 쓰면 더 많이 올라간다.</p>
+
+<p>그래서 <b>「셰이더 하나가 쓰는 레지스터 수」 가 「동시에 올라가는 픽셀 수」 를 정한다.</b> 이 동시 스레드 수의 비율을 <b>점유율(occupancy)</b> 이라고 부른다.</p>
+
+<p>Arm 의 Mali Offline Compiler 사용 설명서와 Mali 성능 카운터 설명서는 Valhall 셰이더 코어가 실행 중인 셰이더의 <b>작업 레지스터(work registers)</b> 수에 따라 스레드 수를 다르게 할당한다고 적는다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>스레드당 작업 레지스터</th><th>코어에 올리는 스레드 수</th></tr></thead>
+<tbody>
+<tr><td class="num">0 ~ 32</td><td><b>최대 스레드 수</b></td></tr>
+<tr><td class="num">33 ~ 64</td><td><b>절반</b> — 32 개를 넘는 워프는 64 레지스터 전체를 할당받는다</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>표의 아래 줄 설명이 중요하다. 33 개를 쓰는 스레드도 64 개를 쓰는 스레드와 <b>같은 몫</b>을 받는다. 그래서 32 → 33 으로 한 칸 넘어가는 순간 동시 스레드 수가 <b>뚝 절반</b>이 된다. 32 이하에서는 8 개를 쓰든 30 개를 쓰든 점유율이 같다.</p>
+
+<p class="note">레지스터 파일의 실제 크기와 코어당 최대 스레드 수는 GPU 마다 다르고, 공개되지 않는 경우도 많다. 아래 시뮬레이션은 <b>1,024 칸 · 최대 32 스레드</b> 라는 예시값으로 규칙만 보여 준다.</p>
+
+<h3>그림 2 — 레지스터 파일을 스레드가 나눠 갖기</h3>
+
+<p><b>무엇을 보고 있나.</b> 코어 하나의 레지스터 파일(예시 1,024 칸)을 격자로 그렸다. 스레드가 하나씩 올라오며 자기 몫의 칸을 칠한다. 칸이 다 차면 더 올라오지 못한다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>그림의 요소</th><th>무엇인가</th></tr></thead>
+<tbody>
+<tr><td><b>격자 한 칸</b></td><td>레지스터 한 칸(예시). 격자 전체가 레지스터 파일 하나다</td></tr>
+<tr><td><b>초록으로 칠해진 묶음</b></td><td>스레드 하나가 차지한 몫. 스레드마다 색 경계가 그어져 있다</td></tr>
+<tr><td><b>주황 묶음</b></td><td>방금 올라온 스레드의 몫</td></tr>
+<tr><td><b>빈 회색 칸</b></td><td>아직 주인이 없는 칸. 남아도 다른 스레드가 더 올라오지 못하면 그냥 빈다</td></tr>
+<tr><td><b>「가득 참」</b></td><td>이 코어에 더 올릴 스레드가 없다. 잠시 뒤 처음부터 다시 채운다</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>무엇을 보면 되나.</b> 슬라이더를 <b>32</b> 에서 <b>33</b> 으로 한 칸 올려 보라. 스레드마다 받는 몫이 32 칸에서 64 칸으로 뛰고, 동시 스레드 수가 <b>32 → 16</b> 으로 반토막 난다. 같은 파일에 스레드가 절반밖에 안 올라가니, 텍스처를 기다리는 스레드도 절반뿐이다.</p>
+
+<div class="guessbox">
+<p><b>먼저 예상해 보기.</b> Work registers 가 20 에서 30 으로 늘면 동시 스레드 수는? (A) 줄어든다 &nbsp; (B) 그대로다 &nbsp; (C) 늘어난다</p>
+<details class="guess"><summary>정답 보기</summary>
+<p>(B) 그대로. 32 이하는 모두 같은 몫(32 칸)에 속한다. 33 이 되는 순간 몫이 64 칸으로 뛰며 절반이 된다. 그래서 레지스터를 줄일 때는 <b>32 라는 경계를 넘느냐</b>가 중요하다.</p>
+</details>
+</div>
+
+<div class="panel">
+  <div class="ctl">
+    <button type="button" id="rgPlay" aria-pressed="true">일시정지</button>
+    <button type="button" id="rgReset">처음으로</button>
+  </div>
+  <div class="sl">
+    <label for="rgW">Work registers (스레드당)</label>
+    <input type="range" id="rgW" min="8" max="64" step="1" value="20">
+    <output id="rgWOut">20</output>
+  </div>
+  <div class="stage" data-sim="register-file"><canvas id="cvReg" aria-label="코어 하나의 레지스터 파일을 격자로 그린다. 스레드가 차례로 올라와 자기 몫의 칸을 칠하고, 다 차면 더 올라오지 못한다. Work registers 를 32 에서 33 으로 올리면 스레드당 몫이 두 배가 되어 동시 스레드 수가 절반으로 준다."></canvas></div>
+  <div class="readout" id="rgOut"></div>
+  <p class="verdict" id="rgVerdict"></p>
+</div>
+
+<p class="try"><b>해 볼 것.</b> <b>32</b> 와 <b>33</b> 을 오가며 동시 스레드 수가 <b>32 ↔ 16</b> 으로 바뀌는 것을 보라. 8, 20, 32 는 모두 결과가 같다. 64 로 올리면 스레드당 64 칸을 잡아 16 스레드가 최대다. 스레드가 차례로 들어오는 동안 <b>주황 묶음</b>이 방금 올라온 스레드다.</p>
+
+<p class="small">레지스터 파일 1,024 칸과 최대 스레드 32 개는 규칙을 보이기 위한 예시값이다. 실제 크기는 GPU 마다 다르다.</p>
+
+<h2>4. 왜 동시에 많이 올려야 하나 — 기다림 가리기</h2>
+
+<p>픽셀 셰이더는 텍스처를 자주 읽는다. 텍스처 읽기는 명령을 보내고 결과가 올 때까지 <b>한참 기다린다</b> — 메모리에서 가져오기 때문이다. 계산 장치는 그동안 아무 일도 하지 못한다.</p>
+
+<p>코어에 워프가 <b>하나뿐</b>이면 이 기다림이 그대로 드러난다. 예시로 계산 20 사이클, 대기 100 사이클이면 계산 장치는 120 사이클 중 20 사이클만 일한다 — 사용률 약 17% 다.</p>
+
+<p>워프가 <b>여럿</b>이면 다르다. 한 워프가 텍스처 결과를 기다리는 동안 다른 워프가 계산한다. 기다림이 계산 뒤에 숨는다. 이것을 <b>지연 숨기기(latency hiding)</b> 라고 한다. 워프가 충분히 많으면 계산 장치는 쉬지 않고, 사용률이 100% 에 가까워진다.</p>
+
+<p>그래서 같은 계산량이라도 <b>레지스터를 덜 써서 워프를 더 올리면 빨라질 수 있다.</b> 3절의 표에서 33 → 32 로 내리는 것이 대표적인 예다 — 점유율이 두 배가 되면 기다림을 가릴 워프도 두 배가 된다.</p>
+
+<h3>그림 3 — 기다리는 동안 다른 워프가 계산한다</h3>
+
+<p><b>무엇을 보고 있나.</b> 가로축이 시간(사이클), 세로줄이 워프다. 워프마다 「계산 20 사이클 → 텍스처 대기 → 계산 20 사이클…」 을 반복한다. 맨 아래 띠는 그 사이클에 <b>계산 장치가 일하고 있는지</b>를 보여 준다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>그림의 요소</th><th>무엇인가</th></tr></thead>
+<tbody>
+<tr><td><b>진한 초록 칸</b></td><td>계산 중. 계산 장치가 이 워프를 처리한다</td></tr>
+<tr><td><b>옅은 주황 칸</b></td><td>텍스처 결과를 기다리는 중. 계산 장치는 이 워프를 붙잡고 있지 않다</td></tr>
+<tr><td><b>회색 칸</b></td><td>대기는 끝났지만 다른 워프가 계산 중이라 차례를 기다린다</td></tr>
+<tr><td><b>맨 아래 띠</b></td><td>그 사이클에 계산 장치가 일했으면 초록, 놀았으면 회색</td></tr>
+<tr><td><b>readout</b></td><td>최근 구간의 계산 장치 사용률, 지금까지 워프가 다음 계산까지 기다린 평균</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>무엇을 보면 되나.</b> 워프가 1 개일 때 맨 아래 띠를 보라. 초록이 짧고 회색이 길다 — 계산 장치가 논다. 워프 수를 2, 4, 6 으로 늘리면 회색 틈이 초록으로 메워지고 사용률이 올라간다. 텍스처 대기를 200 으로 늘리면 같은 사용률을 내는 데 더 많은 워프가 필요하다.</p>
+
+<div class="guessbox">
+<p><b>먼저 예상해 보기.</b> 계산 20 사이클, 텍스처 대기 100 사이클이다. 워프가 1 개면 계산 장치 사용률은 대략? (A) 약 17% &nbsp; (B) 약 50% &nbsp; (C) 약 100%</p>
+<details class="guess"><summary>정답 보기</summary>
+<p>(A) 약 17%. 20 / (20 + 100) ≈ 0.167 이다. 워프가 6 개쯤 되면 한 워프가 기다리는 동안 다른 워프가 계산해 사용률이 거의 100% 가 된다. 대기가 200 사이클이면 그보다 더 많은 워프가 필요하다.</p>
+</details>
+</div>
+
+<div class="panel">
+  <div class="ctl">
+    <button type="button" id="ltPlay" aria-pressed="true">일시정지</button>
+    <button type="button" id="ltReset">처음으로</button>
+  </div>
+  <div class="sl">
+    <label for="ltWarps">동시 워프 수</label>
+    <input type="range" id="ltWarps" min="1" max="8" step="1" value="1">
+    <output id="ltWarpsOut">1</output>
+  </div>
+  <div class="sl">
+    <label for="ltWait">텍스처 대기 (사이클)</label>
+    <input type="range" id="ltWait" min="10" max="200" step="10" value="100">
+    <output id="ltWaitOut">100</output>
+  </div>
+  <div class="stage" data-sim="latency-hiding"><canvas id="cvLat" aria-label="가로축이 시간인 타임라인. 워프마다 계산과 텍스처 대기를 반복하고, 맨 아래 띠가 계산 장치가 그 사이클에 일했는지를 보여 준다. 워프 수를 늘리면 노는 회색 틈이 줄고 사용률이 올라간다."></canvas></div>
+  <div class="readout" id="ltOut"></div>
+  <p class="verdict" id="ltVerdict"></p>
+</div>
+
+<p class="try"><b>해 볼 것.</b> 워프 <b>1 → 2 → 4 → 6</b> 으로 늘려 보라. 사용률이 17% 근처에서 100% 쪽으로 오르고 맨 아래 띠의 회색이 사라진다. 대기를 <b>200</b> 으로 늘리면 워프 6 개로는 다시 회색 틈이 생긴다 — 대기가 길수록 가릴 워프가 더 필요하다. 3절과 연결하면, <b>레지스터가 33 을 넘어 점유율이 절반이 되면 이 「동시 워프 수」 의 최대값이 절반이 되는 셈</b>이다.</p>
+
+<p class="small">계산 20 사이클·대기 10~200 사이클은 개념을 보이기 위한 예시값이다. 스케줄러도 단순화한 모형이다 — 실제 GPU 는 더 복잡한 규칙으로 워프를 고른다.</p>
+
+<h2>5. 스필 — 레지스터가 모자라면</h2>
+
+<p>셰이더가 동시에 들고 있어야 하는 값이 레지스터 칸보다 많아지면 어떻게 될까? 컴파일러는 일부 값을 <b>메모리로 내보냈다가(store)</b> 필요할 때 <b>다시 읽어 온다(load)</b>. 이것을 <b>스필(spilling)</b> 이라고 한다.</p>
+
+<p>레지스터를 읽는 것은 거의 공짜지만, 메모리 왕복은 아주 느리다. 스필이 생기면 계산이 줄지 않았는데도 느려지고, 메모리를 오가는 전력도 든다. 오프라인 컴파일러 보고서의 <code>Stack spilling</code> 항목이 이것이다(어떻게 읽는지는 ⑤편에서 다룬다).</p>
+
+<p>스필은 두 가지를 동시에 망친다. 값 하나를 메모리에 넣었다 읽는 <b>시간</b>이 들고, 그 왕복을 기다리는 동안 <b>계산 장치가 노는 시간</b>도 생긴다. 4절의 기다림 가리기가 점유율 부족으로 이미 약해진 상태에서 스필까지 겹치면 체감이 크다.</p>
+
+<h3>그림 4 — 넘친 값은 메모리로 내려갔다 온다</h3>
+
+<p><b>무엇을 보고 있나.</b> 위가 레지스터 칸(예시 32 칸), 아래가 메모리 상자다. 값 V 개를 동시에 들고 있어야 할 때, 32 칸에 들어가면 전부 위에 있고, 넘치면 일부가 아래로 내려갔다가 다시 올라온다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>그림의 요소</th><th>무엇인가</th></tr></thead>
+<tbody>
+<tr><td><b>위 격자</b></td><td>레지스터 칸 32 개(예시). 값 하나가 한 칸을 쓴다</td></tr>
+<tr><td><b>초록 칸</b></td><td>float 값이 든 칸</td></tr>
+<tr><td><b>반으로 나뉜 주황 칸</b></td><td>half 값 두 개가 한 칸을 나눠 쓴다</td></tr>
+<tr><td><b>아래 상자</b></td><td>메모리. 넘친 값이 여기 내려와 있다</td></tr>
+<tr><td><b>내려가는 화살표 (store)</b></td><td>칸이 모자라 메모리로 내보내는 중</td></tr>
+<tr><td><b>올라오는 화살표 (load)</b></td><td>필요해져 다시 읽어 오는 중</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>무엇을 보면 되나.</b> 값이 32 개 이하일 때는 전부 위 칸에 들어가고 아래 상자가 비어 있다. 값을 40, 64 로 늘리면 넘친 만큼 아래로 내려가고, 그 수만큼 store/load 화살표가 왕복한다. <b>중간값 절반을 half 로</b> 를 켜면 주황 칸이 생기며 필요한 칸이 줄어, 같은 값 수에서도 스필이 줄거나 사라진다.</p>
+
+<div class="guessbox">
+<p><b>먼저 예상해 보기.</b> 값 40 개 중 20 개를 half 로 바꾸면 필요한 칸은? (A) 40 &nbsp; (B) 30 &nbsp; (C) 20</p>
+<details class="guess"><summary>정답 보기</summary>
+<p>(B) 30. float 20 개는 20 칸, half 20 개는 두 개씩 묶여 10 칸이다. 합쳐 30 칸이라 32 칸 안에 들어간다 — 스필이 사라진다.</p>
+</details>
+</div>
+
+<div class="panel">
+  <div class="ctl">
+    <button type="button" id="spPlay" aria-pressed="true">일시정지</button>
+    <button type="button" id="spReset">처음으로</button>
+  </div>
+  <div class="sl">
+    <label for="spVals">동시에 들고 있는 값 (float 개수)</label>
+    <input type="range" id="spVals" min="8" max="64" step="1" value="40">
+    <output id="spValsOut">40</output>
+  </div>
+  <div class="ctl chk">
+    <label><input type="checkbox" id="spHalf"> 중간값 절반을 half 로</label>
+  </div>
+  <div class="stage" data-sim="spill"><canvas id="cvSpill" aria-label="위에 레지스터 칸 32 개, 아래에 메모리 상자가 있다. 값이 32 개를 넘으면 넘친 값이 메모리로 내려갔다가 올라오는 화살표가 움직인다. 중간값 절반을 half 로 켜면 두 값이 한 칸을 나눠 써서 필요한 칸이 줄어든다."></canvas></div>
+  <div class="readout" id="spOut"></div>
+  <p class="verdict" id="spVerdict"></p>
+</div>
+
+<p class="try"><b>해 볼 것.</b> 값 <b>40</b> 에서 <b>중간값 절반을 half 로</b> 를 껐다 켜 보라. 필요한 칸이 40 → 30 으로 줄어 스필이 사라진다. 값 <b>64</b> 로 올리면 스필 32, 메모리 왕복 64 가 된다. half 를 켜도 64 개 중 32 개가 half 면 필요한 칸이 48 이라 여전히 넘친다 — 스필을 없애려면 <b>32 칸 아래로</b> 내려와야 한다.</p>
+
+<p class="small">레지스터 32 칸은 예시값이고, half 두 개가 한 칸을 쓴다는 규칙만 확인된 사실을 따른다. 값 배치와 화살표 움직임은 개념을 보이기 위한 모형이다.</p>
+
+<h2>6. half 와 연결 — 칸을 반만 쓰면</h2>
+
+<p>레지스터 한 칸은 32비트다. half 는 16비트다. 그래서 <b>half 값 두 개를 레지스터 한 칸에 담을 수 있다.</b> Arm 의 Valhall 셰이더 코어 가이드도 fp16 값을 SIMD 명령으로 묶어 32비트 처리 레인을 채울 수 있다고 적는다.</p>
+
+<p>중간값 상당수를 half 로 바꾸면 스레드당 레지스터 수가 줄어든다. 그러면 3절의 규칙에 따라 동시 스레드 수가 늘어난다. 특히 <b>33~64 구간에 있던 셰이더가 32 이하로 내려오면</b> 점유율이 절반에서 최대로 뛴다 — 2배다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>스레드당 작업 레지스터</th><th>올릴 수 있는 스레드</th><th>기다림을 가릴 워프</th></tr></thead>
+<tbody>
+<tr><td class="num">40 (예: float 중간값 위주)</td><td>절반</td><td>절반</td></tr>
+<tr><td class="num">32 (예: 일부를 half 로)</td><td>최대</td><td>최대 — <b>2배</b></td></tr>
+<tr><td class="num">32 이하 (예: 더 줄임)</td><td>최대</td><td>최대 — 그대로</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>Apple 의 테크 토크 「Explore GPU advancements in M3 and A17 Pro」 도 FP16 형이 FP32 보다 레지스터를 덜 쓰므로 가능한 곳에서는 FP16 을 쓰라고 권한다. 같은 토크는 셰이더 코어 메모리(레지스터 등)가 셰이더 실행 중에 동적으로 할당·해제된다고 설명한다. Qualcomm 의 Adreno 모바일 모범 사례도 셰이더 중간값을 담는 레지스터(GPR)를 줄이라고 권하고, 보간 값(varying)도 GPR 을 쓴다고 적는다.</p>
+
+<p>단, half 로 바꾸면 정밀도가 줄어든다. 위치·UV·시간·밝기처럼 값이 커지거나 작은 차이를 살려야 하는 값은 float 로 둔다 — 어디까지가 안전한지는 <a href="shader-float-half.html">①편 6·7절</a>의 표를 따른다. 또 형을 half 로 적어도 컴파일러가 내부적으로 float 로 올려 계산할 수 있다. 실제로 칸이 줄었는지는 컴파일 결과의 레지스터 수로 확인한다(⑤편).</p>
+
+<h2>7. 언제 신경 쓰나 / 깨지는 장면</h2>
+
+<p>레지스터와 점유율은 <b>픽셀 셰이더가 텍스처를 많이 읽고, 효과가 겹겹이 쌓인 곳</b>에서 먼저 드러난다. 모바일처럼 전력·발열 제한이 빡빡한 기기에서는 더 크게 느껴진다. 반대로 화면을 거의 덮지 않는 작은 물체나 단순한 셰이더는 이 이야기가 잘 안 보인다. 모바일 GPU 의 타일 구조와 대역폭은 <a href="rbase-mobile-gpu.html">모바일 GPU 편</a>에 있다.</p>
+
+<div class="tablewrap">
+<table class="wide">
+<thead><tr><th>상황</th><th>무슨 일이 보이나</th><th>원인</th><th>할 일</th></tr></thead>
+<tbody>
+<tr><td><b>(a)</b> 픽셀 셰이더가 텍스처를 많이 읽는데 레지스터가 33~64</td><td>텍스처를 기다리는 시간이 그대로 드러난다. 해상도를 올리면 더 느려진다</td><td>점유율이 절반이라 기다림을 가릴 워프가 모자라다</td><td>중간값 줄이기, 안전한 값은 half 로. 32 이하로 내리는 것이 목표</td></tr>
+<tr><td><b>(b)</b> 중간값을 한꺼번에 많이 계산해 두고 나중에 쓴다</td><td>계산량은 같은데 레지스터 수가 높다. 단계가 늘수록 심하다</td><td>동시에 살아 있는 값이 많다</td><td>필요한 곳 가까이에서 계산한다. 재사용이 적은 값은 들고 있지 않는다</td></tr>
+<tr><td><b>(c)</b> 스필이 생겼다 (<code>Stack spilling</code>)</td><td>메모리 왕복이 늘고, 그 대기 동안 계산 장치가 논다</td><td>값이 레지스터 칸보다 많다</td><td>레지스터 줄이기. half 로 묶기. 한 번에 들고 있는 값 수 줄이기</td></tr>
+<tr><td><b>(d)</b> 레지스터를 줄였는데 빨라지지 않는다</td><td>점유율은 올랐는데 프레임은 그대로</td><td>텍스처 대역폭·필레이트 등 다른 곳이 병목</td><td>병목을 먼저 찾는다(③편·⑤편). 레지스터만 붙잡고 있지 않는다</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>장면 하나.</b> 모바일에서 호수 표면 셰이더가 물결 노멀 맵 두 장과 반사 마스크를 읽는다. 텍스처를 여러 번 읽고 중간값도 여럿 들고 있다. 화면 해상도를 올리자 프레임이 급히 떨어진다 — 텍스처 대기가 점유율 부족으로 그대로 드러난 경우다. 중간값 몇 개를 half 로 바꿔 32 이하로 내리면, 같은 계산으로 기다림을 가릴 워프가 늘어난다.</p>
+
+<p><b>순서를 정하면 이렇다.</b> 먼저 컴파일 결과에서 <b>Work registers</b> 와 <b>Stack spilling</b> 을 본다. 스필이 있으면 레지스터를 줄이는 것이 먼저다. 스필이 없고 레지스터가 33~64 라면 32 이하로 내리는 것을 목표로 한다. 이미 32 이하인데 느리면 레지스터가 아니라 다른 병목을 본다 — (d)다.</p>
+
+<p>주의할 점 하나. 레지스터를 줄이는 것 자체가 목적이 아니다. <b>같은 계산을 더 적은 칸으로 하려다 계산을 더 하게 되면</b> 이득이 상쇄된다. 예를 들어 값을 half 로 바꾸려고 변환을 여러 번 하거나, 다시 계산하는 비용이 메모리 왕복보다 커지면 오히려 손해다. 바꾸기 전후의 프레임과 컴파일러 수치를 같이 본다(⑤편).</p>
+
+<h2>8. 공식 문서</h2>
+
+<ul>
+<li><a href="https://documentation-service.arm.com/static/660e84991bc22b03bca93008">The Valhall shader core (Arm, PDF)</a> — Valhall 셰이더 코어가 16 폭 워프로 동작하고 fp16 을 SIMD 명령으로 묶는 방법.</li>
+<li><a href="https://documentation-service.arm.com/static/627cf3fac20acc56309817f9">Mali Offline Compiler User Guide (Arm, PDF)</a> — 작업 레지스터 수에 따라 스레드 수를 0~32 는 최대, 33~64 는 절반으로 할당하는 규칙.</li>
+<li><a href="https://developer.apple.com/videos/play/tech-talks/111375/">Explore GPU advancements in M3 and A17 Pro (Apple Tech Talk)</a> — FP16 이 FP32 보다 레지스터를 덜 쓴다는 설명과 셰이더 코어 메모리의 동적 할당.</li>
+<li><a href="https://docs.qualcomm.com/doc/80-78185-2/topic/mobile_best_practices.html">Adreno 모바일 모범 사례 (Qualcomm)</a> — 셰이더 중간값의 GPR 을 줄이라는 권고와 varying 도 GPR 을 쓴다는 설명.</li>
+</ul>
+
+</article>
+
+<footer class="site-foot">
+<p>이 편은 GPU 코어가 여러 픽셀을 동시에 실행하는 구조와, 레지스터가 그 동시성(점유율)을 정하는 방법을 다뤘다. 숫자 형의 정밀도는 ①편, half 의 이득은 ③편에 있다.</p>
+</footer>
+
+</div>
+
+<script>
+/* 시뮬레이션 1 — 한 명령을 워프 폭만큼 동시에.
+   픽셀 64 개를 워프 폭(4/8/16/32)으로 나눠 처리한다. 각 워프는 명령 4줄을 차례로 실행하고,
+   한 줄이 실행되는 동안 워프의 픽셀 칸이 모두 같이 깜빡인다. */
+function initWarp(){
+  if (!window.Viz) return;
+  var btnPlay = document.getElementById('wpPlay');
+  var btnReset = document.getElementById('wpReset');
+  var slider = document.getElementById('wpWidth');
+  var sliderOut = document.getElementById('wpWidthOut');
+  var out = document.getElementById('wpOut');
+  var verdict = document.getElementById('wpVerdict');
+  if (!btnPlay || !btnReset || !slider || !sliderOut || !out || !verdict) return;
+
+  var WIDTHS = [4, 8, 16, 32];
+  var wi = 2, W = WIDTHS[wi];
+  var TOTAL = 64, HOLD = 1.4, T = 0.5, GAP = 0.35;
+  var INSTR = ['c = tex(uv)', 'c = c * tint', 'c = c + glow', 'out = c'];
+  var base = [];
+  for (var i = 0; i < 32; i++) base.push(10 + ((i * 13 + 7) % 40));
+
+  function warpCount(){ return TOTAL / W; }
+  function warpDur(){ return 4 * T + GAP; }
+  function cycleLen(){ return warpCount() * warpDur() + HOLD; }
+
+  function stateAt(t){
+    var local = t % cycleLen();
+    var wd = warpDur(), wc = warpCount();
+    if (local >= wc * wd){
+      return { warp: wc - 1, step: 4, frac: 1, executed: wc * 4, completed: TOTAL };
+    }
+    var warp = Math.floor(local / wd);
+    var inWarp = local - warp * wd;
+    var step, frac;
+    if (inWarp >= 4 * T){ step = 4; frac = 1; }
+    else { step = Math.floor(inWarp / T); frac = (inWarp - step * T) / T; }
+    var executed = warp * 4 + (step >= 4 ? 4 : step + 1);
+    var completed = warp * W + (step >= 4 ? W : 0);
+    return { warp: warp, step: step, frac: frac, executed: executed, completed: completed };
+  }
+
+  function valFor(idx, applied){
+    var v = base[idx];
+    if (applied >= 2) v = Math.round(v * 0.5);
+    if (applied >= 3) v = v + 10;
+    return v;
+  }
+
+  function cell(k, val, tone){
+    return '<div class="cell"><span class="k">' + k + '</span>' +
+           '<span class="v" style="color:var(--' + tone + ')">' + val + '</span></div>';
+  }
+
+  function updateReadout(st){
+    out.innerHTML =
+      cell('명령 1번에 처리하는 픽셀', String(W), 'accent') +
+      cell('완료한 픽셀', st.completed + ' / ' + TOTAL, 'text') +
+      cell('실행한 명령 수', String(st.executed), 'text-dim');
+    verdict.className = 'verdict';
+    verdict.textContent = '워프 폭 ' + W + ': 64 픽셀은 워프 ' + warpCount() +
+      ' 개다. 워프마다 명령 4줄을 실행하므로 모두 ' + (warpCount() * 4) + '번이다.';
+  }
+
+  var v = Viz.view('cvWarp', function(w){ return w < 520 ? 345 : 285; }, function(v){
+    var ctx = v.ctx, w = v.w, h = v.h, c = v.c;
+    if (!(w > 0) || !(h > 0)) return;
+    var st = stateAt(v.t);
+    var narrow = w < 520, pad = 12;
+    var gridX, gridY, gridW, gridH;
+
+    if (narrow){
+      Viz.text(ctx, '워프 #' + (st.warp + 1) + ' / ' + warpCount(), pad, 16, c.text, 10);
+      Viz.text(ctx, '같은 명령을 같이 실행', w - pad, 16, c.dim, 9, 'right');
+      for (var j = 0; j < 4; j++){
+        var yy = 42 + j * 20;
+        if (j === st.step) Viz.arrow(ctx, pad + 1, yy, pad + 11, yy, c.accent, 2);
+        Viz.text(ctx, (j + 1) + '. ' + INSTR[j], pad + 16, yy, j === st.step ? c.accent : c.dim, 10);
+      }
+      gridX = pad; gridY = 126; gridW = w - 2 * pad; gridH = h - gridY - 34;
+    } else {
+      var lw = Math.min(182, w * 0.30);
+      Viz.text(ctx, '명령', pad, 18, c.text, 10);
+      for (var j2 = 0; j2 < 4; j2++){
+        var yy2 = 54 + j2 * 40;
+        if (j2 === st.step){
+          Viz.roundRect(ctx, pad - 2, yy2 - 16, lw - 4, 32, 7);
+          ctx.fillStyle = c.sf2; ctx.fill();
+          Viz.arrow(ctx, pad + 2, yy2, pad + 12, yy2, c.accent, 2);
+        }
+        Viz.text(ctx, INSTR[j2], pad + 18, yy2, j2 === st.step ? c.accent : c.dim, 11);
+      }
+      Viz.text(ctx, '워프 #' + (st.warp + 1) + ' / ' + warpCount(), w - pad, 18, c.dim, 9.5, 'right');
+      gridX = pad + lw + 18; gridY = 44; gridW = w - gridX - pad; gridH = h - gridY - 34;
+    }
+
+    var cols = W / 4, rows = 4, gap = 4;
+    var cw = (gridW - (cols - 1) * gap) / cols;
+    var chh = (gridH - (rows - 1) * gap) / rows;
+    var cs = Math.min(cw, chh, 52);
+    if (!(cs > 4)) cs = 4;
+    var gx = gridX + (gridW - (cs * cols + gap * (cols - 1))) / 2;
+    var gy = gridY + (gridH - (cs * rows + gap * (rows - 1))) / 2;
+    var applied = st.step >= 4 ? 4 : st.step + 1;
+    var flashing = st.step < 4 && st.frac < 0.45;
+    var fs = Math.max(9, Math.min(13, cs * 0.26));
+
+    for (var k = 0; k < W; k++){
+      var r = Math.floor(k / cols), cc = k % cols;
+      var x = gx + cc * (cs + gap), y = gy + r * (cs + gap);
+      Viz.roundRect(ctx, x, y, cs, cs, 5);
+      if (flashing){
+        ctx.fillStyle = c.accent; ctx.fill();
+      } else {
+        ctx.fillStyle = c.sf2; ctx.fill();
+        ctx.strokeStyle = applied >= 4 ? c.accent : c.line;
+        ctx.lineWidth = applied >= 4 ? 1.6 : 1;
+        ctx.stroke();
+      }
+      var label;
+      if (flashing) label = String(valFor(k, applied));
+      else if (applied >= 4) label = '✓';
+      else label = String(valFor(k, applied));
+      Viz.text(ctx, label, x + cs / 2, y + cs / 2,
+               flashing ? c.sf : (applied >= 4 ? c.accent : c.text), fs, 'center');
+    }
+
+    var barY = h - 9;
+    ctx.strokeStyle = c.line; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(pad, barY); ctx.lineTo(w - pad, barY); ctx.stroke();
+    var bp = st.completed / TOTAL;
+    if (bp > 0){ ctx.fillStyle = c.accent; ctx.fillRect(pad, barY - 3, (w - 2 * pad) * bp, 6); }
+    Viz.text(ctx, '완료 ' + st.completed + ' / ' + TOTAL + ' 픽셀', pad, h - 22, c.dim, 9);
+    Viz.text(ctx, '명령 ' + st.executed + '번 실행', w - pad, h - 22, c.dim, 9, 'right');
+  });
+  if (!v) return;
+
+  var reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  var loop = Viz.animate(v, function(v){ updateReadout(stateAt(v.t)); }, { paused: reduce });
+
+  function syncBtn(){
+    var on = !!(loop && loop.playing());
+    btnPlay.textContent = on ? '일시정지' : '재생';
+    btnPlay.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+  btnPlay.addEventListener('click', function(){
+    if (!loop) return;
+    if (loop.playing()) loop.pause(); else loop.play();
+    syncBtn();
+  });
+  btnReset.addEventListener('click', function(){
+    v.t = 0;
+    updateReadout(stateAt(0));
+    v.render();
+  });
+  slider.addEventListener('input', function(){
+    wi = +slider.value;
+    if (!(wi >= 0 && wi < WIDTHS.length)) wi = 2;
+    W = WIDTHS[wi];
+    sliderOut.textContent = String(W);
+    v.t = 0;
+    updateReadout(stateAt(0));
+    v.render();
+  });
+
+  sliderOut.textContent = String(W);
+  updateReadout(stateAt(0));
+  v.render();
+  syncBtn();
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initWarp);
+else initWarp();
+</script>
+<script>
+/* 시뮬레이션 2 — 레지스터 파일을 스레드가 나눠 갖기.
+   예시 파일 1,024 칸. Work registers 가 0~32 면 스레드당 32 칸(최대 32 스레드),
+   33~64 면 64 칸(최대 16 스레드)을 잡는다. */
+function initRegisters(){
+  if (!window.Viz) return;
+  var btnPlay = document.getElementById('rgPlay');
+  var btnReset = document.getElementById('rgReset');
+  var slider = document.getElementById('rgW');
+  var sliderOut = document.getElementById('rgWOut');
+  var out = document.getElementById('rgOut');
+  var verdict = document.getElementById('rgVerdict');
+  if (!btnPlay || !btnReset || !slider || !sliderOut || !out || !verdict) return;
+
+  var TOTAL = 1024, COLS = 64, ROWS = 16, SPAWN = 0.3, HOLD = 1.2;
+  var wregs = 20, alloc = 32, maxT = 32;
+
+  function recompute(){
+    alloc = wregs <= 32 ? 32 : 64;
+    maxT = TOTAL / alloc;
+  }
+
+  function cycleLen(){ return maxT * SPAWN + HOLD; }
+
+  function filledAt(t){
+    var local = t % cycleLen();
+    var f = Math.floor(local / SPAWN);
+    if (f > maxT) f = maxT;
+    return f;
+  }
+
+  function cell(k, val, tone, over){
+    return '<div class="cell' + (over ? ' over' : '') + '"><span class="k">' + k + '</span>' +
+           '<span class="v" style="color:var(--' + tone + ')">' + val + '</span></div>';
+  }
+
+  function updateReadout(){
+    var pct = Math.round(maxT / 32 * 100);
+    out.innerHTML =
+      cell('스레드당 할당 칸', String(alloc), 'accent') +
+      cell('동시 스레드 수', String(maxT), 'text') +
+      cell('최대 대비', pct + ' %', pct === 100 ? 'accent' : 'warn', pct < 100);
+    if (wregs > 32){
+      verdict.className = 'verdict bad';
+      verdict.textContent = 'Work registers ' + wregs + ' — 33~64 구간이다. 33 을 넘는 순간 할당이 64 칸으로 뛰어, 동시 스레드가 ' +
+        maxT + ' 개(최대의 50%)로 준다.';
+    } else {
+      verdict.className = 'verdict ok';
+      verdict.textContent = 'Work registers ' + wregs + ' — 0~32 구간이다. 할당 32 칸, 동시 스레드 ' +
+        maxT + ' 개(최대의 100%). 8 이든 32 든 결과가 같다.';
+    }
+  }
+
+  var v = Viz.view('cvReg', function(w){ return w < 520 ? 300 : 260; }, function(v){
+    var ctx = v.ctx, w = v.w, h = v.h, c = v.c;
+    if (!(w > 0) || !(h > 0)) return;
+    var filled = filledAt(v.t);
+    var pad = 12;
+    var x0 = pad, x1 = w - pad, y0 = 42, y1 = h - 34;
+    var gw = x1 - x0, gh = y1 - y0;
+    var cw = gw / COLS, ch = gh / ROWS;
+
+    Viz.text(ctx, '레지스터 파일 — 예시 ' + TOTAL.toLocaleString() + ' 칸', x0, 16, c.text, 10);
+    Viz.text(ctx, '스레드 하나 = ' + alloc + ' 칸', x1, 16, c.accent, 9.5, 'right');
+
+    Viz.roundRect(ctx, x0, y0, gw, gh, 6);
+    ctx.fillStyle = c.sf2; ctx.fill();
+
+    for (var t = 0; t < filled; t++){
+      var idx0 = t * alloc;
+      var row = Math.floor(idx0 / COLS), col = idx0 % COLS;
+      var bx = x0 + col * cw, by = y0 + row * ch;
+      ctx.globalAlpha = t === filled - 1 ? 0.55 : 0.9;
+      ctx.fillStyle = t === filled - 1 ? c.warn : c.accent;
+      ctx.fillRect(bx, by, alloc * cw, ch);
+      ctx.globalAlpha = 1;
+    }
+    ctx.strokeStyle = c.sf; ctx.lineWidth = 1; ctx.globalAlpha = 0.35;
+    for (var bd = 1; bd < filled; bd++){
+      var ib = bd * alloc, rb = Math.floor(ib / COLS), cb = ib % COLS;
+      if (cb === 0){
+        var ly = y0 + rb * ch;
+        ctx.beginPath(); ctx.moveTo(x0, ly); ctx.lineTo(x1, ly); ctx.stroke();
+      } else {
+        var lx = x0 + cb * cw;
+        ctx.beginPath(); ctx.moveTo(lx, y0 + rb * ch); ctx.lineTo(lx, y0 + (rb + 1) * ch); ctx.stroke();
+      }
+    }
+    ctx.globalAlpha = 1;
+
+    ctx.strokeStyle = c.line; ctx.lineWidth = 1; ctx.globalAlpha = 0.45;
+    for (var vr = 0; vr <= 8; vr++){
+      var vx = x0 + (COLS / 8) * vr * cw;
+      ctx.beginPath(); ctx.moveTo(vx, y0); ctx.lineTo(vx, y1); ctx.stroke();
+    }
+    for (var hr = 0; hr <= 16; hr += 4){
+      var hy = y0 + hr * ch;
+      ctx.beginPath(); ctx.moveTo(x0, hy); ctx.lineTo(x1, hy); ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+    Viz.roundRect(ctx, x0, y0, gw, gh, 6);
+    ctx.strokeStyle = c.line; ctx.lineWidth = 1; ctx.stroke();
+
+    if (filled >= maxT){
+      Viz.text(ctx, '가득 참 — 더 못 올림. 잠시 뒤 다시 채운다', w / 2, h - 24, c.warn, 9.5, 'center');
+    } else {
+      Viz.text(ctx, '스레드가 차례로 올라와 칸을 칠한다', w / 2, h - 24, c.dim, 9.5, 'center');
+    }
+    Viz.text(ctx, '초록 = 스레드가 차지한 칸 · 주황 = 방금 올라온 스레드', pad, h - 9, c.dim, 9);
+  });
+  if (!v) return;
+
+  var reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  if (reduce){ v.t = maxT * SPAWN + 0.5; }
+  var loop = Viz.animate(v, null, { paused: reduce });
+
+  function syncBtn(){
+    var on = !!(loop && loop.playing());
+    btnPlay.textContent = on ? '일시정지' : '재생';
+    btnPlay.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+  btnPlay.addEventListener('click', function(){
+    if (!loop) return;
+    if (loop.playing()) loop.pause(); else loop.play();
+    syncBtn();
+  });
+  btnReset.addEventListener('click', function(){
+    v.t = 0;
+    v.render();
+  });
+  slider.addEventListener('input', function(){
+    wregs = +slider.value;
+    sliderOut.textContent = String(wregs);
+    recompute();
+    v.t = maxT * SPAWN + 0.01;
+    updateReadout();
+    v.render();
+  });
+
+  recompute();
+  sliderOut.textContent = String(wregs);
+  updateReadout();
+  v.render();
+  syncBtn();
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initRegisters);
+else initRegisters();
+</script>
+<script>
+/* 시뮬레이션 3 — 기다리는 동안 다른 워프가 계산한다 (핵심).
+   계산 장치는 한 번에 한 워프만 처리한다. 워프는 계산 20 사이클 → 텍스처 대기 L 사이클을 반복한다.
+   계산 장치가 비면, 대기가 끝난 워프 중 가장 오래 기다린 워프를 고른다. */
+function initLatency(){
+  if (!window.Viz) return;
+  var btnPlay = document.getElementById('ltPlay');
+  var btnReset = document.getElementById('ltReset');
+  var sWarps = document.getElementById('ltWarps');
+  var oWarps = document.getElementById('ltWarpsOut');
+  var sWait = document.getElementById('ltWait');
+  var oWait = document.getElementById('ltWaitOut');
+  var out = document.getElementById('ltOut');
+  var verdict = document.getElementById('ltVerdict');
+  if (!btnPlay || !btnReset || !sWarps || !oWarps || !sWait || !oWait || !out || !verdict) return;
+
+  var C = 20, WIN = 300, CAP = 1200, SPEED = 3, UWIN = 240;
+  var nWarps = 1, waitL = 100;
+  var S = null;
+
+  function makeState(n, L){
+    var s = { cycle: 0, warps: [], busy: -1, waitL: L,
+              hist: [], busyBits: new Uint8Array(CAP), gapSum: 0, gapN: 0 };
+    for (var k = 0; k < CAP; k++) s.hist.push([]);
+    for (var i = 0; i < n; i++){
+      s.warps.push({ state: 'ready', readySince: 0, waitUntil: 0, rem: 0, waitBegin: -1 });
+    }
+    return s;
+  }
+
+  function advance(){
+    var cyc = S.cycle, n = S.warps.length, i;
+    if (S.busy >= 0 && S.busy < n){
+      var bw = S.warps[S.busy];
+      bw.rem--;
+      if (bw.rem <= 0){
+        bw.state = 'waiting';
+        bw.waitUntil = cyc + S.waitL;
+        bw.waitBegin = cyc;
+        S.busy = -1;
+      }
+    }
+    for (i = 0; i < n; i++){
+      var w = S.warps[i];
+      if (w.state === 'waiting' && cyc >= w.waitUntil){
+        w.state = 'ready';
+        w.readySince = cyc;
+      }
+    }
+    if (S.busy < 0 && n > 0){
+      var pick = -1, best = Infinity;
+      for (i = 0; i < n; i++){
+        var q = S.warps[i];
+        if (q.state === 'ready' && q.readySince < best){ best = q.readySince; pick = i; }
+      }
+      if (pick >= 0){
+        var pw = S.warps[pick];
+        pw.state = 'computing';
+        pw.rem = C;
+        if (pw.waitBegin >= 0){
+          S.gapSum += cyc - pw.waitBegin;
+          S.gapN++;
+          pw.waitBegin = -1;
+        }
+        S.busy = pick;
+      }
+    }
+    var idx = cyc % CAP;
+    var types = S.hist[idx];
+    if (!types){ types = S.hist[idx] = []; }
+    types.length = n;
+    for (i = 0; i < n; i++){
+      types[i] = S.warps[i].state === 'computing' ? 2 : (S.warps[i].state === 'waiting' ? 1 : 0);
+    }
+    S.busyBits[idx] = S.busy >= 0 ? 1 : 0;
+    S.cycle++;
+  }
+
+  function setWarps(n){
+    var old = S.warps.length, i;
+    if (n > old){
+      for (i = old; i < n; i++){
+        S.warps.push({ state: 'ready', readySince: S.cycle, waitUntil: 0, rem: 0, waitBegin: -1 });
+      }
+    } else if (n < old){
+      if (S.busy >= n) S.busy = -1;
+      S.warps.length = n;
+    }
+  }
+
+  function cell(k, val, tone, over){
+    return '<div class="cell' + (over ? ' over' : '') + '"><span class="k">' + k + '</span>' +
+           '<span class="v" style="color:var(--' + tone + ')">' + val + '</span></div>';
+  }
+
+  function updateReadout(){
+    var cyc = S.cycle;
+    var span = Math.min(UWIN, cyc);
+    var busy = 0;
+    for (var k = 0; k < UWIN; k++){
+      var t = cyc - 1 - k;
+      if (t < 0) break;
+      busy += S.busyBits[t % CAP];
+    }
+    var util = span > 0 ? busy / span * 100 : 0;
+    var avg = S.gapN > 0 ? S.gapSum / S.gapN : 0;
+    var tone = util >= 90 ? 'accent' : (util < 50 ? 'warn' : 'text');
+    out.innerHTML =
+      cell('계산 장치 사용률', util.toFixed(0) + ' %', tone, util < 50) +
+      cell('워프가 기다린 평균', avg.toFixed(1) + ' 사이클', 'text-dim') +
+      cell('동시 워프 수', String(nWarps), 'accent');
+
+    if (util >= 90){
+      verdict.className = 'verdict ok';
+      verdict.textContent = '기다림이 가려짐 — 계산 장치가 거의 쉬지 않는다. 워프가 서로의 텍스처 대기를 메워 준다.';
+    } else if (util < 50){
+      verdict.className = 'verdict bad';
+      verdict.textContent = '계산 장치가 논다 — 워프가 모자라 텍스처 대기가 그대로 드러난다. 워프를 더 늘려 보라.';
+    } else {
+      verdict.className = 'verdict';
+      verdict.textContent = '가리지 못해 일부가 드러난다 — 사용률 ' + util.toFixed(0) + '%. 워프를 몇 개 더 늘려 보라.';
+    }
+  }
+
+  function drawRun(ctx, c, x0, x1, start, t0, t1, y, rh, type){
+    var a = x0 + (t0 - start) / WIN * (x1 - x0);
+    var b = x0 + (t1 - start) / WIN * (x1 - x0);
+    if (!(b > a)) return;
+    if (type === 2){
+      ctx.fillStyle = c.accent;
+      ctx.fillRect(a, y, b - a, rh - 3);
+    } else if (type === 1){
+      ctx.globalAlpha = 0.35;
+      ctx.fillStyle = c.warn;
+      ctx.fillRect(a, y, b - a, rh - 3);
+      ctx.globalAlpha = 1;
+    } else {
+      ctx.globalAlpha = 0.5;
+      ctx.fillStyle = c.line;
+      ctx.fillRect(a, y, b - a, rh - 3);
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  var v = Viz.view('cvLat', function(w){ return w < 520 ? 300 : 280; }, function(v){
+    var ctx = v.ctx, w = v.w, h = v.h, c = v.c;
+    if (!(w > 0) || !(h > 0) || !S) return;
+    var cyc = S.cycle, n = S.warps.length;
+    var pad = 12, x0 = 50, x1 = w - pad, y0 = 38, barH = 16;
+    var start = Math.max(0, cyc - WIN);
+    var rh = Math.min(34, (h - y0 - barH - 24) / Math.max(1, n));
+    if (!(rh > 4)) rh = 4;
+    var blockH = n * rh + 6 + barH;
+    y0 = 38 + Math.max(0, (h - 38 - 24 - blockH) / 2);
+
+    Viz.text(ctx, '계산 ' + C + ' → 텍스처 대기 순환', pad, 16, c.text, 9.5);
+    Viz.text(ctx, '시간(사이클) →', x1, 16, c.dim, 9, 'right');
+
+    var base = Math.ceil(start / 60) * 60;
+    for (var g = 0; g < 8; g++){
+      var gc = base + g * 60;
+      if (gc > cyc) break;
+      var gx = x0 + (gc - start) / WIN * (x1 - x0);
+      ctx.strokeStyle = c.line; ctx.globalAlpha = 0.4; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(gx, y0 - 4); ctx.lineTo(gx, y0 + n * rh + barH + 6); ctx.stroke();
+      ctx.globalAlpha = 1;
+      if (g % 2 === 0) Viz.text(ctx, String(gc), gx, y0 - 10, c.dim, 9, 'center');
+    }
+
+    for (var i = 0; i < n; i++){
+      var y = y0 + i * rh;
+      Viz.text(ctx, '워프 ' + (i + 1), pad, y + (rh - 3) / 2, c.text, 9);
+      var runType = -1, runStart = start;
+      for (var k = 0; k < WIN; k++){
+        var tt = start + k;
+        if (tt >= cyc) break;
+        var arr = S.hist[tt % CAP];
+        var tp = (arr && arr[i] !== undefined) ? arr[i] : 0;
+        if (tp !== runType){
+          if (runType >= 0) drawRun(ctx, c, x0, x1, start, runStart, tt, y, rh, runType);
+          runType = tp; runStart = tt;
+        }
+      }
+      if (runType >= 0) drawRun(ctx, c, x0, x1, start, runStart, cyc, y, rh, runType);
+    }
+
+    var by = y0 + n * rh + 6;
+    Viz.text(ctx, '계산 장치', pad, by + barH / 2, c.text, 9);
+    var bType = -1, bStart = start;
+    for (var k2 = 0; k2 < WIN; k2++){
+      var bt = start + k2;
+      if (bt >= cyc) break;
+      var bit = S.busyBits[bt % CAP] ? 1 : 0;
+      if (bit !== bType){
+        if (bType >= 0) drawRun(ctx, c, x0, x1, start, bStart, bt, by, barH - 2, bType ? 2 : 0);
+        bType = bit; bStart = bt;
+      }
+    }
+    if (bType >= 0) drawRun(ctx, c, x0, x1, start, bStart, cyc, by, barH - 2, bType ? 2 : 0);
+
+    Viz.text(ctx, '초록 = 계산 · 주황 = 텍스처 대기 · 회색 = 차례 대기', pad, h - 9, c.dim, 9);
+  });
+  if (!v) return;
+
+  function restart(){
+    S = makeState(nWarps, waitL);
+    for (var k = 0; k < 240; k++) advance();
+    v.t = 0;
+    updateReadout();
+    v.render();
+  }
+
+  var reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  restart();
+  var loop = Viz.animate(v, function(){
+    for (var k = 0; k < SPEED; k++) advance();
+    updateReadout();
+  }, { paused: reduce });
+
+  function syncBtn(){
+    var on = !!(loop && loop.playing());
+    btnPlay.textContent = on ? '일시정지' : '재생';
+    btnPlay.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+  btnPlay.addEventListener('click', function(){
+    if (!loop) return;
+    if (loop.playing()) loop.pause(); else loop.play();
+    syncBtn();
+  });
+  btnReset.addEventListener('click', function(){ restart(); });
+  sWarps.addEventListener('input', function(){
+    nWarps = +sWarps.value;
+    oWarps.textContent = String(nWarps);
+    setWarps(nWarps);
+    updateReadout();
+    v.render();
+  });
+  sWait.addEventListener('input', function(){
+    waitL = +sWait.value;
+    oWait.textContent = String(waitL);
+    S.waitL = waitL;
+    for (var i = 0; i < S.warps.length; i++){
+      var w = S.warps[i];
+      if (w.state === 'waiting' && w.waitBegin >= 0){
+        w.waitUntil = Math.max(S.cycle, w.waitBegin + waitL);
+      }
+    }
+    updateReadout();
+    v.render();
+  });
+
+  oWarps.textContent = String(nWarps);
+  oWait.textContent = String(waitL);
+  v.render();
+  syncBtn();
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initLatency);
+else initLatency();
+</script>
+<script>
+/* 시뮬레이션 4 — 스필.
+   레지스터 32 칸(예시)에 값 V 개를 담는다. 중간값 절반을 half 로 켜면 두 값이 한 칸을 나눠 쓴다.
+   넘친 칸은 메모리로 내려갔다(store) 다시 올라온다(load). */
+function initSpill(){
+  if (!window.Viz) return;
+  var btnPlay = document.getElementById('spPlay');
+  var btnReset = document.getElementById('spReset');
+  var slider = document.getElementById('spVals');
+  var sliderOut = document.getElementById('spValsOut');
+  var chk = document.getElementById('spHalf');
+  var out = document.getElementById('spOut');
+  var verdict = document.getElementById('spVerdict');
+  if (!btnPlay || !btnReset || !slider || !sliderOut || !chk || !out || !verdict) return;
+
+  var SLOTS = 32, vals = 40, halfOn = false;
+
+  function calc(){
+    var halfCount = halfOn ? Math.floor(vals / 2) : 0;
+    var floatCount = vals - halfCount;
+    var need = floatCount + Math.ceil(halfCount / 2);
+    var spill = Math.max(0, need - SLOTS);
+    return { halfCount: halfCount, floatCount: floatCount, need: need, spill: spill };
+  }
+
+  function cell(k, val, tone, over){
+    return '<div class="cell' + (over ? ' over' : '') + '"><span class="k">' + k + '</span>' +
+           '<span class="v" style="color:var(--' + tone + ')">' + val + '</span></div>';
+  }
+
+  function updateReadout(){
+    var r = calc();
+    out.innerHTML =
+      cell('필요한 칸', String(r.need), r.need > SLOTS ? 'warn' : 'accent', r.need > SLOTS) +
+      cell('넘친 값 (스필)', String(r.spill), r.spill > 0 ? 'warn' : 'text-dim', r.spill > 0) +
+      cell('메모리 왕복 (예시)', String(r.spill * 2), 'text-dim');
+    if (r.spill > 0){
+      verdict.className = 'verdict bad';
+      verdict.textContent = '값 ' + vals + ' 개에 ' + r.need + ' 칸이 필요하다. ' + SLOTS +
+        ' 칸을 넘는 ' + r.spill + ' 칸이 메모리로 내려갔다 올라온다 — 왕복 ' + (r.spill * 2) + ' 번.';
+    } else {
+      verdict.className = 'verdict ok';
+      verdict.textContent = '필요한 칸 ' + r.need + ' ≤ ' + SLOTS + ' — 스필이 없다. 모든 값이 레지스터 안에 있다.';
+    }
+  }
+
+  var v = Viz.view('cvSpill', function(w){ return w < 520 ? 300 : 270; }, function(v){
+    var ctx = v.ctx, w = v.w, h = v.h, c = v.c;
+    if (!(w > 0) || !(h > 0)) return;
+    var r = calc();
+    var narrow = w < 520, pad = 12;
+    var regX = pad, regW = (w - 2 * pad) * 0.78;
+    var regY = 38, regH = narrow ? 96 : 64;
+    var cols = narrow ? 8 : 16, rows = SLOTS / cols;
+    var slotW = regW / cols, slotH = regH / rows;
+    var used = Math.min(r.need, SLOTS);
+
+    Viz.text(ctx, '레지스터 32 칸 (예시)', regX, 16, c.text, 9.5);
+    Viz.text(ctx, '필요 ' + r.need + ' 칸', w - pad, 16, r.need > SLOTS ? c.warn : c.accent, 9.5, 'right');
+
+    for (var s = 0; s < SLOTS; s++){
+      var row = Math.floor(s / cols), col = s % cols;
+      var x = regX + col * slotW, y = regY + row * slotH;
+      Viz.roundRect(ctx, x + 1, y + 1, slotW - 2, slotH - 2, 3);
+      if (s < used){
+        if (s < r.floatCount){
+          ctx.fillStyle = c.accent; ctx.globalAlpha = 0.8; ctx.fill(); ctx.globalAlpha = 1;
+          Viz.text(ctx, 'f', x + slotW / 2, y + slotH / 2, c.sf, 9, 'center');
+        } else {
+          ctx.fillStyle = c.warn; ctx.globalAlpha = 0.75; ctx.fill(); ctx.globalAlpha = 1;
+          ctx.strokeStyle = c.sf; ctx.lineWidth = 1; ctx.globalAlpha = 0.6;
+          ctx.beginPath(); ctx.moveTo(x + slotW / 2, y + 3); ctx.lineTo(x + slotW / 2, y + slotH - 3); ctx.stroke();
+          ctx.globalAlpha = 1;
+          Viz.text(ctx, 'h', x + slotW / 4, y + slotH / 2, c.sf, 9, 'center');
+          Viz.text(ctx, 'h', x + slotW * 0.75, y + slotH / 2, c.sf, 9, 'center');
+        }
+      } else {
+        ctx.fillStyle = c.sf2; ctx.fill();
+        ctx.strokeStyle = c.line; ctx.lineWidth = 1; ctx.stroke();
+      }
+    }
+
+    var memY = regY + regH + 44, memH = narrow ? 70 : 66;
+    Viz.roundRect(ctx, pad, memY, w - 2 * pad, memH, 8);
+    ctx.fillStyle = c.sf2; ctx.fill();
+    ctx.strokeStyle = c.line; ctx.lineWidth = 1; ctx.stroke();
+    Viz.text(ctx, '메모리', pad + 10, memY + 13, c.text, 9.5);
+    Viz.text(ctx, '넘친 칸 ' + r.spill, w - pad - 10, memY + 13, r.spill > 0 ? c.warn : c.dim, 9, 'right');
+
+    if (r.spill > 0){
+      for (var m = 0; m < 32; m++){
+        if (m >= r.spill) break;
+        var mr = Math.floor(m / 16), mc = m % 16;
+        var mx = pad + 12 + mc * 13, my = memY + 26 + mr * 15;
+        if (mx + 10 > w - pad - 8) break;
+        Viz.roundRect(ctx, mx, my, 10, 10, 2);
+        ctx.fillStyle = c.warn; ctx.globalAlpha = 0.8; ctx.fill(); ctx.globalAlpha = 1;
+      }
+    } else {
+      Viz.text(ctx, '스필 없음 — 전부 레지스터에 있다', w / 2, memY + memH / 2 + 6, c.accent, 9.5, 'center');
+    }
+
+    if (r.spill > 0){
+      var zone = w - 2 * pad - regW;
+      var ax1 = regX + regW + Math.max(12, zone * 0.28);
+      var ax2 = regX + regW + Math.max(12, zone * 0.72);
+      var ay0 = regY + regH + 4, ay1 = memY - 4;
+      Viz.arrow(ctx, ax1, ay0, ax1, ay1, c.warn, 1.5);
+      Viz.arrow(ctx, ax2, ay1, ax2, ay0, c.accent, 1.5);
+      var t1 = (v.t * 0.7) % 1;
+      var dy = ay0 + (ay1 - ay0 - 6) * t1;
+      ctx.beginPath(); ctx.arc(ax1, dy, 2.5, 0, Math.PI * 2);
+      ctx.fillStyle = c.warn; ctx.fill();
+      var t2 = (v.t * 0.7 + 0.5) % 1;
+      var uy = ay1 - (ay1 - ay0 - 6) * t2;
+      ctx.beginPath(); ctx.arc(ax2, uy, 2.5, 0, Math.PI * 2);
+      ctx.fillStyle = c.accent; ctx.fill();
+      if (w >= 520){
+        Viz.text(ctx, 'store', ax1 + 6, (ay0 + ay1) / 2 - 8, c.warn, 9);
+        Viz.text(ctx, 'load', ax2 + 6, (ay0 + ay1) / 2 + 8, c.accent, 9);
+      }
+    }
+
+    Viz.text(ctx, 'f = float 한 칸 · h = half 두 개가 한 칸', pad, h - 9, c.dim, 9);
+  });
+  if (!v) return;
+
+  var reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  var loop = Viz.animate(v, null, { paused: reduce });
+
+  function syncBtn(){
+    var on = !!(loop && loop.playing());
+    btnPlay.textContent = on ? '일시정지' : '재생';
+    btnPlay.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+  btnPlay.addEventListener('click', function(){
+    if (!loop) return;
+    if (loop.playing()) loop.pause(); else loop.play();
+    syncBtn();
+  });
+  btnReset.addEventListener('click', function(){
+    vals = 40; halfOn = false;
+    slider.value = '40'; chk.checked = false;
+    sliderOut.textContent = '40';
+    v.t = 0;
+    updateReadout();
+    v.render();
+  });
+  slider.addEventListener('input', function(){
+    vals = +slider.value;
+    sliderOut.textContent = String(vals);
+    updateReadout();
+    v.render();
+  });
+  chk.addEventListener('change', function(){
+    halfOn = !!chk.checked;
+    updateReadout();
+    v.render();
+  });
+
+  sliderOut.textContent = String(vals);
+  updateReadout();
+  v.render();
+  syncBtn();
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initSpill);
+else initSpill();
+</script>
+</body>
+</html>

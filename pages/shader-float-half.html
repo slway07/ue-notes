@@ -54,7 +54,7 @@ details.guess p{margin:8px 0 0;color:var(--text-dim);font-size:.88rem}
 <p>셰이더의 숫자는 32비트 float 나 16비트 half 칸에 담긴다. 칸이 작으면 값이 클수록 간격이 벌어져, 색은 멀쩡한데 멀리 있는 위치·시간·밝기는 깨진다. 언리얼 단위(cm)로 어디서부터 깨지는지 직접 움직여 본다.</p>
 </header>
 
-<p class="note">시리즈: ① <b>숫자를 담는 칸 — float 와 half</b> · ② GPU 코어와 레지스터(준비 중) · ③ half 가 주는 이득(준비 중) · ④ UE 5.8 에서 half 쓰기(준비 중) · ⑤ 재서 판단하기(준비 중)</p>
+<p class="note">시리즈: ① <b>숫자를 담는 칸 — float 와 half</b> · ② <a href="shader-gpu-registers.html">GPU 코어와 레지스터</a> · ③ <a href="shader-half-benefits.html">half 가 주는 이득</a> · ④ UE 5.8 에서 half 쓰기(준비 중) · ⑤ 재서 판단하기(준비 중)</p>
 
 <article>
 
@@ -332,7 +332,7 @@ details.guess p{margin:8px 0 0;color:var(--text-dim);font-size:.88rem}
 
 <h2>8. 그럼 왜 half 를 쓰나</h2>
 
-<p>half 는 칸이 반이라 GPU 가 같은 시간에 더 많이 계산하고, 칸을 덜 써서 동시에 더 많은 픽셀을 돌리고, 옮기는 데이터가 준다. 특히 모바일에서 전력·발열이 준다. 이 이득이 어디서 오는지는 ② GPU 코어와 레지스터(준비 중)에서 다룬다.</p>
+<p>half 는 칸이 반이라 GPU 가 같은 시간에 더 많이 계산하고, 칸을 덜 써서 동시에 더 많은 픽셀을 돌리고, 옮기는 데이터가 준다. 특히 모바일에서 전력·발열이 준다. 이 이득이 어디서 오는지는 <a href="shader-gpu-registers.html">② GPU 코어와 레지스터</a>와 <a href="shader-half-benefits.html">③ half 가 주는 이득</a>에서 다룬다.</p>
 
 <h2>9. 공식 문서</h2>
 
@@ -346,7 +346,7 @@ details.guess p{margin:8px 0 0;color:var(--text-dim);font-size:.88rem}
 </article>
 
 <footer class="site-foot">
-<p>이 편은 셰이더에서 숫자를 담는 칸(float·half)의 정밀도를 다뤘다. 다음 편은 GPU 코어와 레지스터다.</p>
+<p>이 편은 셰이더에서 숫자를 담는 칸(float·half)의 정밀도를 다뤘다. 다음 편은 <a href="shader-gpu-registers.html">GPU 코어와 레지스터</a>다.</p>
 </footer>
 
 </div>

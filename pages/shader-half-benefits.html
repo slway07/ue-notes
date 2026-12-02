@@ -1,0 +1,1154 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>셰이더 기초 ③ half 가 주는 이득 — 묶음 계산·레지스터·데이터·전력</title>
+<meta name="note-title" content="셰이더 기초 ③ half 가 주는 이득 — 묶음 계산·레지스터·데이터·전력">
+<meta name="note-summary" content="정밀도를 조금 내주는 대신 모바일 GPU 가 같은 일을 적은 자원으로 한다. 16비트 계산 두 개를 32비트 자리 하나에서 처리하고, 레지스터와 옮기는 데이터가 줄고, 그 결과 전력·발열이 준다. 단 묶을 짝이 있는 계산에서만 효과가 크다.">
+<meta name="note-tags" content="Shader, Basics, Half, FP16, Mobile, Power, Bandwidth">
+<meta name="note-order" content="3">
+<meta name="note-category" content="셰이더 기초">
+<link rel="stylesheet" href="../assets/style.css?v=440c6c87">
+<script src="../assets/viz.js?v=1f25acfe"></script>
+<style>
+.note{font-size:.85rem;color:var(--text-dim);margin:8px 0 18px;line-height:1.6}
+.tablewrap{overflow-x:auto;margin:0 0 16px}
+.tablewrap table{margin:0}
+.tablewrap table.wide{min-width:560px}
+.tablewrap th{white-space:nowrap}
+.stage canvas{touch-action:none}
+.num{font-family:ui-monospace,Consolas,monospace;font-size:.85rem}
+.guessbox{border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:var(--radius);padding:10px 14px;margin:0 0 18px;background:var(--surface)}
+.guessbox p{margin:0 0 8px;font-size:.92rem}
+.guessbox p:last-child{margin-bottom:0}
+details.guess{border-top:1px solid var(--line);padding-top:6px;margin-top:6px;font-size:.9rem}
+details.guess summary{cursor:pointer;color:var(--accent);font-weight:600}
+details.guess p{margin:8px 0 0;color:var(--text-dim);font-size:.88rem}
+.lanefig{border:1px solid var(--line);border-radius:var(--radius);padding:12px 14px;margin:0 0 16px;background:var(--surface)}
+.lanefig pre{margin:0;font-size:.8rem;line-height:1.75;overflow-x:auto}
+.lanefig .cap{font-size:.8rem;color:var(--text-dim);margin:8px 0 0}
+.warn{color:var(--warn);font-weight:600}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<p><a class="back" href="../index.html">&larr; 목차</a></p>
+
+<header class="site-head">
+<h1>셰이더 기초 ③ half 가 주는 이득 — 묶음 계산·레지스터·데이터·전력</h1>
+<p>정밀도를 조금 내주는 대신 모바일 GPU 가 같은 일을 적은 자원으로 한다. 16비트 계산 두 개를 32비트 자리 하나에서 처리하고, 레지스터와 옮기는 데이터가 줄고, 그 결과 전력·발열이 준다. 단 묶을 짝이 있는 계산에서만 효과가 크다.</p>
+</header>
+
+<p class="note">시리즈: ① <a href="shader-float-half.html">숫자를 담는 칸 — float 와 half</a> · ② <a href="shader-gpu-registers.html">GPU 코어와 레지스터</a> · ③ <b>half 가 주는 이득</b> · ④ UE 5.8 에서 half 쓰기(준비 중) · ⑤ 재서 판단하기(준비 중)</p>
+
+<article>
+
+<h2>1. 장면부터 — 같은 방식으로 half 로 바꾼 셰이더 두 개</h2>
+
+<p>셰이더 두 개를 같은 방식으로 바꿨다. float 로 선언된 계산 몇 개를 half 로 바꾸는 것, 그게 전부다. 정밀도가 3자리로 줄어드는 대신 GPU 가 같은 일을 더 싸게 하리라 기대했다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>셰이더</th><th>하는 일</th><th>half 로 바꾼 뒤</th></tr></thead>
+<tbody>
+<tr><td><b>블러</b></td><td>주변 탭의 RGB 색을 가중치로 곱하고, 그 결과를 차례로 더한다. 탭이 15개면 색 계산이 수십 개다</td><td>확실히 빨라졌다</td></tr>
+<tr><td><b>스칼라 계산</b></td><td>값 하나로 거리 감쇠·페이드 같은 계수를 만든다. 곱하고 더하는 계산이 띄엄띄엄 있다</td><td>거의 그대로였다</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>같은 half 인데 왜 결과가 다른가?</b> 둘 다 정밀도를 내주고 자원을 아꼈는데, 한쪽만 빨라졌다. 이 페이지는 half 가 자원을 아끼는 네 가지 경로를 하나씩 보고, 마지막 9절에서 이 장면으로 돌아와 답한다.</p>
+
+<h2>2. 한 줄 요약 — 무엇을 내주고 무엇을 얻나</h2>
+
+<p>half 는 유효숫자가 약 7자리에서 약 3자리로 줄어든다. 대신 값 하나가 차지하는 자리가 반이 된다. 그래서 <b>3자리면 충분한 값</b> — 색, 노멀, 0~1 마스크처럼 좁은 범위에 머무는 값 — 에만 쓴다. 위치·UV·시간처럼 값이 커지거나 작은 차이를 살려야 하는 값은 float 로 둔다. 어디서부터 깨지는지는 <a href="shader-float-half.html">①편</a>에서 직접 움직여 봤다.</p>
+
+<p>그 대가로 얻는 것은 네 가지다. 넷은 따로 오지 않고 같은 셰이더에서 겹친다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>얻는 것</th><th>어디서 오나</th><th>절</th></tr></thead>
+<tbody>
+<tr><td><b>① 계산을 묶어서 한다</b></td><td>32비트 자리 하나에 16비트 계산 두 개를 넣는다</td><td>3</td></tr>
+<tr><td><b>② 레지스터를 덜 쓴다</b></td><td>값 하나가 차지하는 칸이 반이라 스레드당 레지스터가 준다</td><td>4</td></tr>
+<tr><td><b>③ 옮기는 데이터가 준다</b></td><td>정점에서 픽셀로 넘기는 값의 크기가 반이 된다</td><td>5</td></tr>
+<tr><td><b>④ 전력·발열이 준다</b></td><td>①~③ 이 합쳐져 같은 일에 드는 에너지가 준다</td><td>7</td></tr>
+<tr><td><b>덤 — 형 변환 명령이 사라진다</b></td><td>half 와 float 를 섞지 않은 식에서만</td><td>6</td></tr>
+</tbody>
+</table>
+</div>
+
+<p class="note">"빨라진다" 는 말은 여기서 <b>GPU 가 그 셰이더를 처리하는 시간</b>이 줄어든다는 뜻이다. 화면 FPS 는 게임이 30·60 으로 고정해 두면 그대로일 수 있다 — 그 이야기는 7절에서 한다.</p>
+
+<h2>3. 이득 1 — 32비트 자리 하나에 16비트 계산 두 개</h2>
+
+<p>계산 장치의 한 자리(레인)는 32비트 폭이다. float 계산 하나는 이 자리를 꽉 채운다. half 계산은 16비트라서 자리의 절반만 쓰고, 나머지 반에 <b>다른 half 계산 하나</b>를 나란히 넣을 수 있다. 그러면 한 사이클에 계산 두 개가 끝난다.</p>
+
+<div class="lanefig">
+<pre><code>float : [          a * b          ]   ← 32비트 자리 하나에 계산 하나
+half  : [ a1 * b1 | a2 * b2 ]        ← 같은 자리에, 짝을 이룬 계산 둘</code></pre>
+<p class="cap">16비트 계산은 자리의 위·아래 반칸에 하나씩 들어간다. Arm Mali Offline Compiler 설명서는 FMA 계산 파이프가 스레드마다 한 사이클에 32비트 연산 하나 또는 16비트 연산 두 개를 낼 수 있다고 적는다.</p>
+</div>
+
+<p>Arm 의 Valhall 셰이더 코어 가이드도 fp16 을 SIMD 명령으로 묶어 32비트 레인을 채운다고 설명한다. 즉 <b>16비트 두 개를 한 명령으로</b> 처리하는 구조다. 그래서 half 를 쓰면 <b>최선의 경우</b> 두 배 빠르다 — 이것이 이득의 상한이다.</p>
+
+<h3>조건 — 짝이 있어야 한다</h3>
+
+<p>중요한 단서가 붙는다. <b>같은 종류의 계산이 두 개 이상 나란히 있어야</b> 묶인다. 짝이 없으면 반칸이 빈 채로 명령이 나가고, 그때는 float 와 별로 다르지 않다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>계산</th><th>개수</th><th>짝</th><th>결과</th></tr></thead>
+<tbody>
+<tr><td>색 곱 — RGB 세 채널을 각각 곱한다</td><td>3</td><td>(R,G) 가 짝, B 는 남음</td><td>3 사이클 → 2 사이클 (1.5배)</td></tr>
+<tr><td>블러 15탭 — 탭마다 RGB 를 곱하고 더한다</td><td>45</td><td>거의 전부 짝</td><td>45 → 23 사이클 (약 2배)</td></tr>
+<tr><td>값 하나 — 계수 하나를 곱한다</td><td>1</td><td>없음</td><td>1 → 1 사이클 (그대로)</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>색 곱의 RGB 는 서로 독립인 계산이라 둘씩 묶인다. 블러는 탭 수 × 채널 수만큼 계산이 있어 짝이 넘친다. 반대로 값 하나짜리 계산은 옆에 같이 묶을 계산이 없어 반칸이 빈다. <b>이것이 1절 장면의 절반이다.</b></p>
+
+<div class="guessbox">
+<p><b>먼저 예상해 보기.</b> 값 하나짜리 곱셈 <code>x * y</code> 를 half 로 바꾸면? (A) 2배 빨라진다 &nbsp; (B) 거의 그대로 &nbsp; (C) 느려진다</p>
+<details class="guess"><summary>정답 보기</summary>
+<p>(B). half 계산 하나는 32비트 자리의 반만 쓴다. 옆에 같이 묶을 계산이 없으면 나머지 반칸이 빈 채로 나가므로, float 로 한 번에 하나를 처리할 때와 사이클 수가 같다. 짝이 있어야 2배가 된다.</p>
+</details>
+</div>
+
+<h3>그림 1 — 32비트 레인 하나에 계산이 어떻게 들어가나</h3>
+
+<p><b>무엇을 보고 있나.</b> 같은 식을 float 로 계산할 때(위 줄)와 half 로 계산할 때(아래 줄)를 나란히 놓고 동시에 출발시킨다. 칸 하나가 32비트 레인의 한 사이클이다. 시간이 흐르면 두 줄의 칸이 같은 속도로 하나씩 채워지고, 칸 수가 적은 줄이 먼저 끝난다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>그림의 요소</th><th>무엇인가</th></tr></thead>
+<tbody>
+<tr><td><b>칸 하나</b></td><td>32비트 레인 하나가 한 사이클에 처리하는 자리</td></tr>
+<tr><td><b>위 줄 (회색으로 꽉 찬 칸)</b></td><td>float — 칸 하나에 계산 하나가 자리를 꽉 채운다</td></tr>
+<tr><td><b>아래 줄 (초록 반칸 둘)</b></td><td>half — 칸이 위·아래 반칸으로 나뉘어 짝을 이룬 계산 두 개가 같이 들어간다</td></tr>
+<tr><td><b>점선 반칸</b></td><td>짝이 없어 비는 자리. 이 칸에서는 half 의 이득이 없다</td></tr>
+<tr><td><b>줄 끝의 숫자</b></td><td>그 줄이 끝나는 데 걸린 사이클 수</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>무엇을 보면 되나.</b> 두 줄의 <b>길이 차이</b>가 half 의 이득이다. <b>색 곱</b>은 아래 줄이 2칸(마지막 칸은 반이 점선), <b>블러</b>는 아래 줄이 위 줄의 거의 절반, <b>값 하나</b>는 두 줄 길이가 같고 아래 칸의 반이 점선으로 비어 있다.</p>
+
+<div class="panel">
+  <div class="ctl">
+    <button type="button" id="rpPlay" aria-pressed="true">일시정지</button>
+    <button type="button" id="rpReset">처음으로</button>
+  </div>
+  <div class="ctl" id="rpExpr">
+    <span class="small">식 고르기:</span>
+    <button type="button" data-expr="0" aria-pressed="true">색 곱 (RGB 3개)</button>
+    <button type="button" data-expr="1" aria-pressed="false">블러 15탭 합 (RGB × 15 = 45개)</button>
+    <button type="button" data-expr="2" aria-pressed="false">값 하나 (스칼라 1개)</button>
+  </div>
+  <div class="stage" data-sim="half-lanes"><canvas id="cvRp" aria-label="같은 식을 float 와 half 로 계산할 때의 사이클 칸을 위아래 두 줄로 나란히 채운다. float 는 칸 하나에 계산 하나, half 는 칸 하나에 짝을 이룬 계산 둘이 들어가 줄이 짧다. 짝이 없는 자리는 점선 반칸으로 남는다."></canvas></div>
+  <div class="readout" id="rpOut"></div>
+  <p class="verdict" id="rpVerdict"></p>
+</div>
+
+<p class="try"><b>해 볼 것.</b> <b>색 곱</b>에서 아래 줄을 보라. 3개가 (2+1) 로 묶여 <b>3 → 2 사이클</b>이 된다 — 1.5배다. <b>블러</b>로 바꾸면 <b>45 → 23 사이클</b>로 거의 2배가 된다. 마지막으로 <b>값 하나</b>로 바꾸면 <b>1 → 1</b> 그대로이고, 레인의 반칸이 점선으로 비어 있는 것이 보인다.</p>
+
+<p class="small">계수는 개념을 보이기 위한 예시값이다. 실제 값은 GPU·셰이더마다 다르다. 계산 개수와 사이클 수도 예시 모형이며, 명령이 묶이는 방식은 GPU·셰이더마다 다르다.</p>
+
+<h2>4. 이득 2 — 레지스터를 덜 쓴다</h2>
+
+<p><a href="shader-gpu-registers.html">②편</a>에서 본 것처럼 GPU 코어는 스레드마다 쓸 수 있는 레지스터 수에 한계가 있고, 넘으면 값을 메모리에 넘겼다 다시 읽는 <b>스필</b>이 생긴다. half 는 레지스터 한 칸의 절반만 쓰므로 같은 셰이더가 더 적은 레지스터로 끝나고, 스필도 준다.</p>
+
+<p>레지스터 사용량이 기준선(예: 32개)을 넘던 셰이더가 그 아래로 내려오면, 한 코어에 <b>동시에 올라가는 스레드(픽셀) 수가 두 배</b>가 될 수 있다. 동시에 도는 픽셀이 많아지면 텍스처를 기다리는 시간을 서로 가려 주므로, 계산량이 같아도 계산 장치가 덜 논다.</p>
+
+<p>Apple 은 테크 토크에서 FP16 이 FP32 보다 레지스터를 덜 쓰며, 가능한 곳에서는 FP16 을 쓰라고 권한다. 정밀도가 충분한 값이라면 레지스터 쪽에서도 이득이 따라온다는 뜻이다.</p>
+
+<h2>5. 이득 3 — 옮기는 데이터가 준다</h2>
+
+<p>정점 셰이더가 픽셀 셰이더로 넘기는 값이 있다. UV, 노멀, 색, 월드 위치처럼 정점마다 계산해 두고 픽셀마다 보간해 쓰는 값이다 — 흔히 <b>보간 값(varying, interpolant)</b> 이라 부른다. <a href="rbase-frame.html">렌더링 기초 ①편</a>의 한 프레임 그림에서 정점 셰이더와 픽셀 셰이더 사이를 잇는 값이 이것이다.</p>
+
+<p>타일 기반 모바일 GPU 에서는 이 값들을 <b>메모리에 썼다가 다시 읽는다</b>(<a href="rbase-mobile-gpu.html">렌더링 기초 ③편</a>). half 로 넘기면 값 하나의 크기가 4바이트에서 2바이트로 줄어, 메모리로 갔다 오는 양(대역폭)이 절반이 된다. 모바일에서 메모리 왕복은 전력을 많이 쓰는 일이라, 이 왕복이 줄면 배터리와 발열도 그만큼 준다(<a href="rbase-mobile-gpu.html">같은 편</a>).</p>
+
+<p>단 <b>UV 와 월드 위치는 float 로 둔다.</b> <a href="shader-float-half.html">①편</a>에서 본 것처럼 값이 커지면 half 간격이 벌어져 UV 는 뭉개지고 위치는 계단처럼 튄다. 색·노멀처럼 좁은 범위의 값만 half 로 넘긴다.</p>
+
+<p>Qualcomm 은 Adreno 모범 사례에서 보간 값(varying)도 레지스터(GPR)를 쓴다고 적는다. 그래서 넘기는 값을 half 로 줄이면 레지스터 쪽에도 도움이 된다.</p>
+
+<div class="guessbox">
+<p><b>먼저 예상해 보기.</b> 노멀(3개)과 색(4개)만 half 로 바꾸면 정점당 바이트는 48 에서? (A) 48 그대로 &nbsp; (B) 34 &nbsp; (C) 24</p>
+<details class="guess"><summary>정답 보기</summary>
+<p>(B) 34. UV 2개 + 노멀 3개 + 색 4개 + 위치 3개 = 12개이고, float 면 12 × 4 = 48 바이트다. 노멀·색 7개만 half 가 되면 7 × 2 = 14 바이트로 줄어 48 − 14 = 34 바이트다.</p>
+</details>
+</div>
+
+<h3>그림 2 — 정점에서 픽셀로 넘어가는 데이터의 크기</h3>
+
+<p><b>무엇을 보고 있나.</b> 정점 셰이더(왼쪽)가 정점마다 만든 데이터 묶음이 메모리(가운데)를 거쳐 픽셀 셰이더(오른쪽)로 간다. 묶음의 높이가 그 정점이 옮기는 바이트 수에 비례한다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>그림의 요소</th><th>무엇인가</th></tr></thead>
+<tbody>
+<tr><td><b>왼쪽 상자</b></td><td>정점 셰이더. 정점마다 값 묶음을 만든다</td></tr>
+<tr><td><b>가운데 상자</b></td><td>메모리. 타일 기반 모바일 GPU 는 보간 값을 여기에 썼다가 다시 읽는다</td></tr>
+<tr><td><b>오른쪽 상자</b></td><td>픽셀 셰이더. 보간된 값을 읽어 색을 계산한다</td></tr>
+<tr><td><b>지나가는 묶음</b></td><td>정점 하나가 옮기는 데이터. 높이가 정점당 바이트에 비례한다</td></tr>
+<tr><td><b>초록 묶음</b></td><td>값이 하나라도 half 로 줄어 48 B 보다 작은 상태. 옅은 묶음은 모두 float</td></tr>
+<tr><td><b>묶음의 숫자</b></td><td>그 묶음의 크기(바이트)</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>무엇을 보면 되나.</b> 처음에는 모든 값이 float 라 묶음이 가장 크다. <b>노멀·색</b>을 half 로 켜면 묶음이 눈에 띄게 낮아지고, <b>UV·월드 위치</b>까지 켜면 더 낮아지지만 경고가 뜬다. 정점 수를 올리면 초당 이동량이 그만큼 늘어난다 — <b>정점당 바이트는 그대로</b>다.</p>
+
+<div class="panel">
+  <div class="ctl">
+    <button type="button" id="bvPlay" aria-pressed="true">일시정지</button>
+    <button type="button" id="bvReset">처음으로</button>
+  </div>
+  <div class="ctl chk" id="bvSwitches">
+    <label><input type="checkbox" id="bvUV"> UV (2개) half</label>
+    <label><input type="checkbox" id="bvN"> 노멀 (3개) half</label>
+    <label><input type="checkbox" id="bvC"> 색 (4개) half</label>
+    <label><input type="checkbox" id="bvP"> 월드 위치 (3개) half</label>
+  </div>
+  <div class="ctl">
+    <label for="bvVerts">정점 수 (예시, 만 개) <span class="val" id="bvVertsOut">30 만</span></label>
+    <input type="range" id="bvVerts" min="1" max="100" step="1" value="30">
+  </div>
+  <div class="stage" data-sim="half-varying"><canvas id="cvBv" aria-label="정점 셰이더에서 메모리를 거쳐 픽셀 셰이더로 데이터 묶음이 흐른다. 묶음의 높이는 정점당 바이트에 비례한다. 노멀·색·UV·월드 위치를 각각 half 로 바꾸면 묶음이 낮아지고, UV나 월드 위치를 half 로 켜면 경고가 뜬다."></canvas></div>
+  <div class="readout" id="bvOut"></div>
+  <p class="verdict" id="bvVerdict"></p>
+</div>
+
+<p class="try"><b>해 볼 것.</b> <b>노멀</b>과 <b>색</b>만 켜 보라. 정점당 바이트가 <b>48 → 34</b> 로 줄고 묶음이 낮아진다. <b>UV</b> 를 켜면 경고가 뜨는 것을 확인하라 — 바이트는 더 줄지만 화면이 깨질 수 있다. 정점 수를 <b>1 만</b>에서 <b>100 만</b>으로 올리면 초당 이동량이 100배가 된다.</p>
+
+<p class="small">계수는 개념을 보이기 위한 예시값이다. 실제 값은 GPU·셰이더마다 다르다. 정점 수와 초당 이동량은 예시 모형이며, float 4바이트·half 2바이트, 쓰기와 읽기 각각 한 번(×2)으로 계산했다.</p>
+
+<h2>6. 덤 — 섞으면 변환 명령이 끼어든다</h2>
+
+<p>half 와 float 를 한 식에서 섞으면 그 식은 <b>float 로 계산된다</b>. GPU 는 정밀도가 다른 값을 그대로 더하거나 곱하지 못하므로, half 값을 32비트로 올리는 변환과 결과를 다시 16비트로 내리는 변환을 앞뒤에 끼워 넣는다. 이득이 사라지고 명령만 는다.</p>
+
+<p>HLSL 에서 <code>0.5f</code> 처럼 <b>f 접미사가 붙은 숫자는 float</b> 다. 그래서 half 변수에 곱해도 식 전체가 float 가 된다. Qualcomm 도 Adreno 모범 사례에서 32비트↔16비트 형 변환을 줄이라고 권한다.</p>
+
+<div class="tablewrap">
+<table class="wide">
+<thead><tr><th>흔한 원인</th><th>예</th><th>고치기</th></tr></thead>
+<tbody>
+<tr><td><b>f 접미사 숫자</b></td><td><code>x * 0.5f</code> — 0.5f 는 float 리터럴이라 식이 float 로 올라간다</td><td><code>x * 0.5</code></td></tr>
+<tr><td><b>float 상수·유니폼과 곱</b></td><td><code>half3 c = Color * Tint;</code> — <code>Tint</code> 가 float3 면 식이 float 가 된다</td><td>값 범위를 확인한 뒤 <code>(half3)Tint</code></td></tr>
+<tr><td><b>float 판만 있는 함수</b></td><td><code>Square(c)</code> — UE 5.8 <code>Common.ush</code> 의 <code>Square()</code> 는 float·float2·float3·float4 판만 있다</td><td><code>c * c</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<p>④편에서는 UE 5.8 의 셰이더에서 이 셋을 실제로 어떻게 피하는지 다룬다. 여기서는 <b>섞으면 변환이 끼어든다</b> 는 것만 그림으로 확인한다.</p>
+
+<div class="guessbox">
+<p><b>먼저 예상해 보기.</b> <code>half c; c = c * 0.5f;</code> 는 무엇으로 계산되나? (A) half &nbsp; (B) float — 0.5f 가 float 라서</p>
+<details class="guess"><summary>정답 보기</summary>
+<p>(B). <code>0.5f</code> 는 float 리터럴이다. half 와 float 가 한 식에 있으면 식 전체가 float 로 계산되고, half 값 <code>c</code> 를 32비트로 올렸다가 결과를 다시 16비트로 내리는 변환이 끼어든다.</p>
+</details>
+</div>
+
+<h3>그림 3 — 섞인 식에 끼어드는 변환 명령</h3>
+
+<p><b>무엇을 보고 있나.</b> 위에는 셰이더 코드 한 줄, 아래에는 그 식이 GPU 에서 실행되는 명령 목록이 세로로 놓인다. 화살표(명령 포인터)가 한 칸씩 내려가며 명령을 실행한다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>그림의 요소</th><th>무엇인가</th></tr></thead>
+<tbody>
+<tr><td><b>위의 코드</b></td><td>지금 확인하는 식. 원인이 켜진 부분은 주황으로 표시된다</td></tr>
+<tr><td><b>주황 칸 <code>CVT</code></b></td><td>형 변환 명령. 16→32 는 half 를 float 로 올리고, 32→16 은 결과를 half 로 내린다</td></tr>
+<tr><td><b>초록 칸 <code>HMUL</code></b></td><td>16비트 곱셈. half 의 이득이 살아 있는 계산</td></tr>
+<tr><td><b>회색 칸 <code>FMUL</code></b></td><td>32비트 곱셈. 식이 float 로 올라가면 이쪽으로 바뀐다</td></tr>
+<tr><td><b>왼쪽 화살표</b></td><td>지금 실행 중인 명령</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>무엇을 보면 되나.</b> 원인을 하나 켤 때마다 명령 두 개(<code>CVT 16→32</code>, <code>CVT 32→16</code>)가 끼고, 그 계산이 <code>HMUL</code> 에서 <code>FMUL</code> 로 바뀐다. 셋을 다 켜면 명령 수가 3 에서 9 로 늘고 16비트 계산은 하나도 남지 않는다. 모두 끄면 위에 「고친 식」이 보이고 명령이 16비트 계산 셋만 남는다.</p>
+
+<div class="panel">
+  <div class="ctl">
+    <button type="button" id="cvPlay" aria-pressed="true">일시정지</button>
+    <button type="button" id="cvReset">처음으로</button>
+  </div>
+  <div class="ctl chk" id="cvSwitches">
+    <label><input type="checkbox" id="cvF"> f 접미사 숫자 (0.5f)</label>
+    <label><input type="checkbox" id="cvT"> float 상수와 곱 (float3 Tint)</label>
+    <label><input type="checkbox" id="cvS"> float 판만 있는 함수 (Square)</label>
+  </div>
+  <div class="stage" data-sim="half-mixing"><canvas id="cvCvt" aria-label="셰이더 코드 한 줄과 그 식의 명령 목록. 원인을 켤 때마다 형 변환 명령 두 개가 끼고 16비트 계산이 32비트 계산으로 바뀐다. 명령 포인터가 한 칸씩 내려가며 실행한다."></canvas></div>
+  <div class="readout" id="cvOut"></div>
+  <p class="verdict" id="cvVerdict"></p>
+</div>
+
+<p class="try"><b>해 볼 것.</b> <b>f 접미사 숫자</b>만 켜 보라. 명령이 3 → 5 로 늘고 변환 2개가 끼어든다. 이어서 <b>float 상수와 곱</b>, <b>float 판만 있는 함수</b>를 차례로 켜면 9개까지 는다. 모두 끄고 위 코드가 <code>0.5</code>, <code>(half3)Tint</code>, <code>c * c</code> 로 바뀌는 것을 확인하라.</p>
+
+<p class="small">계수는 개념을 보이기 위한 예시값이다. 실제 값은 GPU·셰이더마다 다르다. 명령 수와 배치는 예시 모형이며, 실제로 컴파일러가 만드는 명령은 셰이더·드라이버마다 다르다.</p>
+
+<h2>7. 이득 4 — 전력과 발열 (FPS 가 그대로여도)</h2>
+
+<p>게임이 30·60 fps 로 고정되어 있으면 GPU 가 일을 빨리 끝내도 FPS 는 그대로다. 대신 <b>프레임마다 쉬는 시간이 길어진다.</b> 60 fps 는 한 프레임 16.7 ms 중 GPU 가 일한 시간만큼만 전력을 쓰고, 남는 시간은 쉽다. half 로 일 시간이 줄면 그만큼 배터리를 덜 쓰고 열도 덜 낸다.</p>
+
+<p>폰은 뜨거워지면 클럭을 낮춘다 — <b>스로틀링(thermal throttling)</b> 이다. 그때부터는 프레임을 16.7 ms 안에 끝내지 못해 FPS 가 떨어진다. 발열이 적으면 스로틀링이 늦게 오고, 오래 플레이해도 프레임이 덜 떨어진다. 그래서 half 의 효과는 FPS 보다 <b>전력·온도·GPU 시간</b>으로 잰다(⑤편).</p>
+
+<p>Qualcomm 은 Adreno 모범 사례에서 픽셀 셰이더에 highp 대신 mediump(16비트)를 쓰면 전력 효율과 성능이 최대 두 배가 될 수 있다고 적는다. 계산을 묶는 이득과 전력 이득이 같은 뿌리에서 온다는 뜻이다.</p>
+
+<div class="guessbox">
+<p><b>먼저 예상해 보기.</b> 60 fps 고정 게임에서 half 로 GPU 일 시간이 줄면 처음 몇 분 동안 FPS 는? (A) 오른다 &nbsp; (B) 그대로 60 &nbsp; (C) 내려간다</p>
+<details class="guess"><summary>정답 보기</summary>
+<p>(B). 프레임 시간은 게임이 16.7 ms 로 고정해 두었다. GPU 가 일을 빨리 끝내면 남는 시간이 늘어날 뿐 FPS 는 그대로다. 대신 쉬는 시간이 늘고 온도가 덜 올라, 스로틀링이 늦게 온다 — 오래 플레이하면 그 차이가 FPS 로 나타난다.</p>
+</details>
+</div>
+
+<h3>그림 4 — 프레임 예산과 20분 온도</h3>
+
+<p><b>무엇을 보고 있나.</b> 위는 한 프레임 16.7 ms 의 막대다. 진한 부분이 GPU 가 일하는 시간, 옅은 부분이 쉬는 시간이다. 아래는 20분 동안의 온도 그래프이고, 가로 점선이 스로틀링이 시작되는 온도다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>그림의 요소</th><th>무엇인가</th></tr></thead>
+<tbody>
+<tr><td><b>위 막대의 진한 부분</b></td><td>GPU 가 일하는 시간. 길수록 전력을 쓰고 열을 낸다</td></tr>
+<tr><td><b>위 막대의 옅은 부분</b></td><td>쉬는 시간. FPS 가 고정이면 일이 빨리 끝날수록 길어진다</td></tr>
+<tr><td><b>16.7 ms 세로선</b></td><td>60 fps 프레임 예산. 일이 이 선을 넘으면 그 프레임은 늦어진다</td></tr>
+<tr><td><b>가로 점선</b></td><td>스로틀링 온도. 여기에 닿으면 클럭이 내려간다</td></tr>
+<tr><td><b>아래 그래프의 선</b></td><td>시간에 따른 온도</td></tr>
+<tr><td><b>세로 점선</b></td><td>스로틀링이 시작된 시각</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>무엇을 보면 되나.</b> GPU 일 시간을 12 ms 근처에 두고 기다리면 온도가 서서히 올라 어느 순간 점선에 닿는다. 그때부터 일 시간이 늘어 막대가 16.7 ms 를 넘고 FPS 가 떨어진다. 이제 <code>half 적용</code> 을 켜 보라. 일 시간이 20% 줄어 막대의 진한 부분이 짧아지고, 온도가 점선 아래에 머물러 20분 동안 스로틀링이 오지 않는다.</p>
+
+<div class="panel">
+  <div class="ctl">
+    <button type="button" id="thPlay" aria-pressed="true">일시정지</button>
+    <button type="button" id="thReset">처음으로</button>
+  </div>
+  <div class="ctl">
+    <label for="thWork">GPU 일 시간 (ms, 예시) <span class="val" id="thWorkOut">12.0 ms</span></label>
+    <input type="range" id="thWork" min="6" max="16" step="0.5" value="12">
+  </div>
+  <div class="ctl chk">
+    <label><input type="checkbox" id="thHalf"> half 적용 (예시: 일 시간 20% 감소)</label>
+  </div>
+  <div class="stage" data-sim="half-thermal"><canvas id="cvTh" aria-label="위에는 16.7 밀리초 프레임 막대가 있어 GPU가 일하는 구간과 쉬는 구간을 보여 준다. 아래에는 0에서 20분까지의 온도 그래프와 스로틀링 온도 점선이 있다. 온도가 점선에 닿으면 클럭이 내려가 일 시간이 늘고 FPS가 떨어진다."></canvas></div>
+  <div class="readout" id="thOut"></div>
+  <p class="verdict" id="thVerdict"></p>
+</div>
+
+<p class="try"><b>해 볼 것.</b> 슬라이더를 <b>16 ms</b> 로 올리고 10분쯤 기다려 보라 — 온도가 점선을 넘고 <b>FPS 가 60 아래로</b> 떨어진다(16 ms 에서는 half 로 줄여도 아직 예산을 넘어 스로틀링이 유지된다). 슬라이더를 <b>12 ms</b> 로 내리고 <b>half 적용</b>을 켜 보라. 일 시간이 9.6 ms 로 줄어 온도가 내려가고, 몇 분 뒤 <b>스로틀링이 풀리며 FPS 가 60 으로 돌아온다.</b> 슬라이더를 <b>6 ms</b> 로 내리면 half 없이도 점선에 닿지 않는다.</p>
+
+<p class="small">계수는 개념을 보이기 위한 예시값이다. 실제 값은 GPU·셰이더마다 다르다. 그래프는 1초에 1분씩 흐르고, 20분이 지나면 잠시 뒤 처음부터 다시 돈다. 스로틀링 시 클럭 70%·half 일 시간 20% 감소도 예시값이다.</p>
+
+<h2>8. 이득이 작거나 없는 경우</h2>
+
+<p>half 로 바꿨는데 1절의 스칼라 셰이더처럼 그대로인 경우가 있다. 아래 넷을 먼저 확인한다.</p>
+
+<div class="tablewrap">
+<table class="wide">
+<thead><tr><th>상황</th><th>왜 이득이 작은가</th></tr></thead>
+<tbody>
+<tr><td><b>값 하나짜리 계산</b></td><td>묶을 짝이 없어 반칸이 빈다. 사이클 수가 float 와 같다(그림 1)</td></tr>
+<tr><td><b>텍스처 읽기가 병목</b></td><td>계산을 줄여도 걸리는 시간은 텍스처 대기가 정한다. 단 레지스터·전력 이득은 남을 수 있다</td></tr>
+<tr><td><b>half 와 float 가 섞인 식</b></td><td>식 전체가 float 로 올라가고 변환 명령이 끼어든다. 이득이 사라진다(그림 3)</td></tr>
+<tr><td><b>PC</b></td><td>PC 용으로 컴파일된 UE 셰이더에서는 half 가 float 로 바뀌는 경우가 많다 — ④편에서 다룬다</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>그래서 half 로 바꾸기 전에 <b>이 셰이더가 계산을 많이 하는가(ALU 병목인가)</b>, <b>같은 종류의 계산이 둘 이상 나란히 있는가</b>, <b>식에 float 가 섞이지 않았는가</b>를 본다. 셋이 맞으면 3~7절의 이득이 겹쳐 온다.</p>
+
+<h2>9. 장면 다시 보기 — 왜 블러만 빨라졌나</h2>
+
+<p>1절의 질문으로 돌아온다.</p>
+
+<ul>
+<li><b>블러</b>는 RGB × 15탭이라 계산이 45개다. 곱하고 더하는 같은 모양의 계산이 줄줄이 있어 <b>짝이 넘친다.</b> half 로 묶으면 사이클이 거의 절반이 되고, 넘기는 색 데이터도 half 로 줄일 수 있다.</li>
+<li><b>스칼라 셰이더</b>는 값 하나로 계수를 만드는 계산이 띄엄띄엄 있다. 옆에 같이 묶을 계산이 없어 <b>반칸이 빈다.</b> 레지스터가 조금 줄 수는 있지만, 사이클 수는 float 와 같다.</li>
+</ul>
+
+<p>같은 half, 같은 정밀도 손실이었지만 <b>계산의 모양</b>이 달랐다. half 는 "값을 반으로 줄이는 스위치" 가 아니라, <b>짝을 지어 계산을 묶는 스위치</b>다. 그래서 효과는 식을 바꾸기 전에 예상할 수 있다 — 같은 모양의 계산이 몇 개 나란히 있는지 세어 보면 된다.</p>
+
+<h2>10. 공식 문서</h2>
+
+<ul>
+<li><a href="https://documentation-service.arm.com/static/627cf3fac20acc56309817f9">Arm Mali Offline Compiler — 사용 설명서</a> — FMA 계산 파이프가 한 사이클에 32비트 연산 하나 또는 16비트 연산 두 개를 낸다는 설명.</li>
+<li><a href="https://documentation-service.arm.com/static/660e84991bc22b03bca93008">Arm Valhall 셰이더 코어 가이드</a> — fp16 을 SIMD 명령으로 묶어 32비트 레인을 채우는 구조.</li>
+<li><a href="https://developer.apple.com/videos/play/tech-talks/111375/">Apple 테크 토크 — Explore GPU advancements in M3 and A17 Pro</a> — FP16 이 FP32 보다 레지스터를 덜 쓴다는 설명과 FP16 사용 권고.</li>
+<li><a href="https://docs.qualcomm.com/doc/80-78185-2/topic/mobile_best_practices.html">Qualcomm Adreno — 모바일 모범 사례</a> — mediump 의 전력·성능 이득, 형 변환 줄이기, 보간 값이 GPR 을 쓴다는 설명.</li>
+</ul>
+
+</article>
+
+<footer class="site-foot">
+<p>이 편은 half 가 자원을 아끼는 네 가지 경로(묶음 계산·레지스터·데이터 이동·전력)를 다뤘다. 칸의 정밀도는 ①편, GPU 코어와 레지스터 구조는 ②편에 있다.</p>
+</footer>
+
+</div>
+
+<script>
+/* 시뮬레이션 1 — 32비트 레인 채우기.
+   float 는 한 사이클에 계산 1개, half 는 짝 2개. 계산 개수는 예시 모형이다. */
+function initHalfLanes(){
+  if (!window.Viz) return;
+  var btnPlay = document.getElementById('rpPlay');
+  var btnReset = document.getElementById('rpReset');
+    var out = document.getElementById('rpOut');
+  var verdict = document.getElementById('rpVerdict');
+  if (!btnPlay || !btnReset || !out || !verdict) return;
+
+  var EXPR = [
+    { n: 3,  name: '색 곱 (RGB 3개)' },
+    { n: 45, name: '블러 15탭 합' },
+    { n: 1,  name: '값 하나 (스칼라)' }
+  ];
+  var expr = 0, halfOn = true;
+
+  var reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+  function cell(k, v, tone, over){
+    return '<div class="cell' + (over ? ' over' : '') + '"><span class="k">' + k + '</span>' +
+           '<span class="v" style="color:var(--' + tone + ')">' + v + '</span></div>';
+  }
+
+  function data(){
+    var n = EXPR[expr].n;
+    return { n: n, fc: n, hc: Math.ceil(n / 2) };
+  }
+
+  function update(){
+    var d = data();
+    var ratio = d.fc / d.hc;
+    var ratioTxt = (ratio % 1 === 0) ? String(ratio) : ratio.toFixed(2);
+    out.innerHTML =
+      cell('계산 개수', d.n + ' 개', 'text') +
+      cell('float 사이클', String(d.fc), 'text-dim') +
+      cell('half 사이클', d.hc + ' (올림(' + d.n + '/2))', 'accent') +
+      cell('빨라진 배수', ratioTxt + '배', ratio >= 1.9 ? 'accent' : (ratio > 1 ? 'text' : 'text-dim'));
+
+    if (!halfOn){
+      verdict.className = 'verdict';
+      verdict.innerHTML = '지금은 <b>float</b> 로 계산한다 — 한 사이클에 계산 하나가 레인을 꽉 채운다. <b>half 로 계산</b> 을 켜면 자리가 반칸 둘로 나뉘어 짝이 함께 들어간다.';
+    } else if (expr === 0){
+      verdict.className = 'verdict ok';
+      verdict.innerHTML = 'RGB 세 개가 (2 + 1) 로 묶여 <b>3 → 2 사이클</b>, 1.5배다. 마지막 계산 하나는 짝이 없어 반칸이 비지만, 묶인 둘 덕에 한 사이클을 아낀다.';
+    } else if (expr === 1){
+      verdict.className = 'verdict ok';
+      verdict.innerHTML = '45 개가 거의 전부 짝을 이뤄 <b>45 → 23 사이클</b>, 약 1.96배다. 같은 모양의 계산이 줄줄이 있을 때 half 가 가장 잘 듣는다 — 최선이 2배다.';
+    } else {
+      verdict.className = 'verdict bad';
+      verdict.innerHTML = '값 하나는 짝이 없어 <b>1 → 1 사이클</b>, 이득이 없다. 레인의 반칸이 점선으로 빈다 — 이것이 1절 스칼라 셰이더가 그대로였던 이유다.';
+    }
+  }
+
+  var v = Viz.view('cvRp', function(w){ return w < 520 ? 245 : 150; }, function(v){
+    var ctx = v.ctx, w = v.w, h = v.h, c = v.c;
+    if (!(w > 0) || !(h > 0)) return;
+
+    var d = data();
+    var DUR = d.n > 10 ? 0.16 : 0.6;               // 사이클 하나가 지나가는 시간(초)
+    var totalT = d.fc * DUR + 1.4;                 // float 가 끝난 뒤 잠깐 멈췄다 다시
+    var loopT = v.t % totalT;
+    var done = Math.min(d.fc, Math.floor(loopT / DUR) + 1);   // 지금까지 지난 사이클 수
+
+    var narrow = w < 520;
+    var pad = 10;
+    var labelW = narrow ? 0 : 92;
+    var perLine = narrow ? 15 : 45;               // 한 줄에 놓는 사이클 칸 수
+    var gx = pad + labelW;
+    var cell = Math.min(narrow ? 18 : 40, (w - gx - pad) / Math.min(perLine, d.fc) - 2);
+    if (!(cell > 3)) cell = 3;
+    var gap = 2;
+    var boxH = narrow ? 22 : 34;
+
+    function rowBlock(title, y0, cycles, isHalf){
+      if (narrow) Viz.text(ctx, title, pad, y0 - 8, isHalf ? c.accent : c.text, 10);
+      else Viz.text(ctx, title, pad, y0 + boxH / 2, isHalf ? c.accent : c.text, 10);
+      var lines = Math.ceil(cycles / perLine);
+      for (var k = 0; k < 64 && k < cycles; k++){
+        var line = Math.floor(k / perLine), col = k % perLine;
+        var x = gx + col * (cell + gap), y = y0 + line * (boxH + 6);
+        var filled = k < done;
+        Viz.roundRect(ctx, x, y, cell, boxH, 3);
+        ctx.fillStyle = c.sf2; ctx.fill();
+        ctx.strokeStyle = c.line; ctx.lineWidth = 1; ctx.stroke();
+        if (!filled) continue;
+        if (!isHalf){
+          Viz.roundRect(ctx, x + 1.5, y + 1.5, cell - 3, boxH - 3, 2);
+          ctx.fillStyle = c.dim; ctx.fill();
+        } else {
+          var hh = (boxH - 5) / 2;
+          Viz.roundRect(ctx, x + 1.5, y + 1.5, cell - 3, hh, 2);
+          ctx.fillStyle = c.accent; ctx.fill();
+          var second = k * 2 + 1 < d.n;
+          if (second){
+            Viz.roundRect(ctx, x + 1.5, y + 3.5 + hh, cell - 3, hh, 2);
+            ctx.fillStyle = c.accent; ctx.fill();
+          } else {
+            ctx.setLineDash([2, 2]);
+            Viz.roundRect(ctx, x + 1.5, y + 3.5 + hh, cell - 3, hh, 2);
+            ctx.strokeStyle = c.warn; ctx.lineWidth = 1.2; ctx.stroke();
+            ctx.setLineDash([]);
+          }
+        }
+      }
+      var endLine = lines - 1;
+      var yEnd = y0 + endLine * (boxH + 6) + boxH + 12;
+      var fin = done >= cycles;
+      Viz.text(ctx, fin ? ('끝 — ' + cycles + ' 사이클') : (Math.min(done, cycles) + ' / ' + cycles + ' 사이클'),
+               gx, yEnd, fin ? (isHalf ? c.accent : c.text) : c.dim, 9.5);
+      return yEnd;
+    }
+
+    var fLines = Math.ceil(d.fc / perLine);
+    var y1 = narrow ? 30 : 14;
+    var yEndF = rowBlock(narrow ? 'float — 칸 하나에 계산 1개' : 'float', y1, d.fc, false);
+    var y2 = yEndF + (narrow ? 26 : 14);
+    rowBlock(narrow ? 'half — 칸 하나에 계산 2개(짝)' : 'half', y2, d.hc, true);
+    if (!narrow){
+      Viz.text(ctx, '칸 하나 = 32비트 레인의 한 사이클', pad, h - 10, c.dim, 9);
+      Viz.text(ctx, '점선 반칸 = 짝이 없어 빈 자리', w - pad, h - 10, c.warn, 9, 'right');
+    } else {
+      Viz.text(ctx, '점선 반칸 = 짝이 없어 빈 자리', pad, h - 8, c.warn, 9);
+    }
+  });
+  if (!v) return;
+
+  if (reduce) v.t = 1000;
+  var loop = Viz.animate(v, null, { paused: reduce });
+
+  function syncBtn(){
+    var on = !!(loop && loop.playing());
+    btnPlay.textContent = on ? '일시정지' : '재생';
+    btnPlay.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+
+  var exprBtns = document.querySelectorAll('#rpExpr button[data-expr]');
+  for (var bi = 0; bi < exprBtns.length; bi++){
+    exprBtns[bi].addEventListener('click', function(){
+      var e = +this.getAttribute('data-expr');
+      if (!(e >= 0 && e < EXPR.length)) return;
+      expr = e;
+      for (var k = 0; k < exprBtns.length; k++){
+        exprBtns[k].setAttribute('aria-pressed', (+exprBtns[k].getAttribute('data-expr') === expr) ? 'true' : 'false');
+      }
+      v.t = 0;
+      update(); v.render();
+    });
+  }
+  btnPlay.addEventListener('click', function(){
+    if (!loop) return;
+    if (loop.playing()) loop.pause(); else loop.play();
+    syncBtn();
+  });
+  btnReset.addEventListener('click', function(){ v.t = 0; update(); v.render(); });
+
+  update(); v.render(); syncBtn();
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initHalfLanes);
+else initHalfLanes();
+</script>
+
+<script>
+/* 시뮬레이션 2 — 정점에서 픽셀로 넘기는 데이터 크기.
+   float 4바이트·half 2바이트, 메모리 왕복은 쓰기+읽기 2회로 계산한다. */
+function initVaryingBytes(){
+  if (!window.Viz) return;
+  var btnPlay = document.getElementById('bvPlay');
+  var btnReset = document.getElementById('bvReset');
+  var slider = document.getElementById('bvVerts');
+  var sliderOut = document.getElementById('bvVertsOut');
+  var out = document.getElementById('bvOut');
+  var verdict = document.getElementById('bvVerdict');
+  if (!btnPlay || !btnReset || !slider || !sliderOut || !out || !verdict) return;
+
+  var ATTRS = [
+    { key: 'uv',     id: 'bvUV', count: 2 },
+    { key: 'normal', id: 'bvN',  count: 3 },
+    { key: 'color',  id: 'bvC',  count: 4 },
+    { key: 'pos',    id: 'bvP',  count: 3 }
+  ];
+  var flags = { uv: false, normal: false, color: false, pos: false };
+  var vertsWan = 30;
+  var FLOAT_ALL = 48;
+
+  var reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+  function cell(k, v, tone, over){
+    return '<div class="cell' + (over ? ' over' : '') + '"><span class="k">' + k + '</span>' +
+           '<span class="v" style="color:var(--' + tone + ')">' + v + '</span></div>';
+  }
+  function group(s){ return String(s).replace(/\B(?=(\d{3})+(?!\d))/g, ','); }
+  function bytes(){
+    var b = 0;
+    for (var i = 0; i < ATTRS.length; i++){
+      b += ATTRS[i].count * (flags[ATTRS[i].key] ? 2 : 4);
+    }
+    return b;
+  }
+
+  function update(){
+    var b = bytes();
+    var reduced = (FLOAT_ALL - b) / FLOAT_ALL * 100;
+    var mbps = b * vertsWan * 10000 * 2 * 60 / (1024 * 1024);
+
+    sliderOut.textContent = vertsWan + ' 만';
+
+    var html =
+      cell('정점당 바이트 (float 만)', FLOAT_ALL + ' B', 'text-dim') +
+      cell('정점당 바이트 (지금 설정)', b + ' B', b < FLOAT_ALL ? 'accent' : 'text') +
+      cell('줄어든 비율', reduced.toFixed(1) + ' %', reduced > 0 ? 'accent' : 'text-dim') +
+      cell('초당 이동량 (60 fps, 예시)', group(Math.round(mbps)) + ' MB/s', 'text');
+    if (flags.uv || flags.pos){
+      html += '<div class="cell over" style="grid-column:1/-1"><span class="k">경고</span>' +
+              '<span class="v" style="font-size:.9rem;color:var(--warn)">① 편: UV·위치는 half 간격이 커서 깨질 수 있다</span></div>';
+    }
+    out.innerHTML = html;
+
+    if (flags.uv || flags.pos){
+      verdict.className = 'verdict bad';
+      verdict.innerHTML = 'UV·월드 위치는 값이 커질수록 half 간격이 벌어져 텍스처가 뭉개지거나 위치가 계단처럼 튄다(①편). 바이트는 더 줄지만 화면이 깨질 수 있으니 <b>색·노멀까지만</b> half 로 두는 것이 안전하다.';
+    } else if (b === FLOAT_ALL){
+      verdict.className = 'verdict';
+      verdict.innerHTML = '모두 float 다. 정점당 48 바이트가 메모리를 두 번(쓰기·읽기) 오간다. <b>노멀·색</b>을 half 로 켜 보라.';
+    } else if (b === 24){
+      verdict.className = 'verdict ok';
+      verdict.innerHTML = '네 값을 모두 half 로 두어 정점당 24 바이트, 절반이 되었다. 다만 UV·위치를 half 로 둔 경고는 그대로 남는다 — 실제로는 UV·위치를 float 로 되돌린다.';
+    } else {
+      verdict.className = 'verdict ok';
+      verdict.innerHTML = '좁은 범위의 값만 half 로 바꿔 정점당 ' + b + ' 바이트가 되었다. 안전한 선택이다 — 색·노멀은 3자리 정밀도로 충분하다(①편).';
+    }
+  }
+
+  var v = Viz.view('cvBv', function(w){ return w < 520 ? 190 : 180; }, function(v){
+    var ctx = v.ctx, w = v.w, h = v.h, c = v.c;
+    if (!(w > 0) || !(h > 0)) return;
+
+    var narrow = w < 520;
+    var pad = 10;
+    var boxW = narrow ? 62 : 88;
+    var boxH = 54;
+    var boxY = 42;
+    var x0 = pad;
+    var x1 = (w - boxW) / 2;
+    var x2 = w - pad - boxW;
+    var midY = boxY + boxH / 2;
+    var b = bytes();
+
+    Viz.text(ctx, '정점 하나가 옮기는 데이터', pad, 14, c.text, 10);
+    Viz.text(ctx, b + ' B / 정점', w - pad, 14, b < FLOAT_ALL ? c.accent : c.dim, 10, 'right');
+
+    // 상자 셋
+    function box(x, lines){
+      Viz.roundRect(ctx, x, boxY, boxW, boxH, 8);
+      ctx.fillStyle = c.sf2; ctx.fill();
+      ctx.strokeStyle = c.line; ctx.lineWidth = 1.5; ctx.stroke();
+      for (var i = 0; i < lines.length; i++){
+        Viz.text(ctx, lines[i], x + boxW / 2, midY + (i - (lines.length - 1) / 2) * 15, c.text, 9.5, 'center');
+      }
+    }
+    box(x0, ['정점', '셰이더']);
+    box(x1, ['메모리']);
+    box(x2, ['픽셀', '셰이더']);
+
+    // 화살표
+    Viz.arrow(ctx, x0 + boxW + 3, midY, x1 - 3, midY, c.line, 1.5);
+    Viz.arrow(ctx, x1 + boxW + 3, midY, x2 - 3, midY, c.line, 1.5);
+
+    // 지나가는 묶음
+    var bh = Math.max(16, Math.min(52, b / FLOAT_ALL * 52));
+    var bw = 34;
+    var base = (v.t * 0.45) % 1;
+    for (var k = 0; k < 3; k++){
+      var p = (base + k / 3) % 1;
+      var bx;
+      if (p < 0.45){
+        bx = (x0 + boxW + 6) + (x1 - 8 - (x0 + boxW + 6)) * (p / 0.45);
+      } else if (p < 0.55){
+        bx = (x1 - 8) + ((x1 + boxW + 8) - (x1 - 8)) * ((p - 0.45) / 0.10);
+      } else {
+        bx = (x1 + boxW + 8) + ((x2 + boxW / 2) - (x1 + boxW + 8)) * ((p - 0.55) / 0.45);
+      }
+      Viz.roundRect(ctx, bx - bw / 2, midY - bh / 2, bw, bh, 4);
+      ctx.fillStyle = b < FLOAT_ALL ? c.accent : c.sf;
+      ctx.fill();
+      ctx.strokeStyle = b < FLOAT_ALL ? c.accent : c.line; ctx.lineWidth = 1.5; ctx.stroke();
+      Viz.text(ctx, b + ' B', bx, midY, b < FLOAT_ALL ? c.sf : c.text, 9, 'center');
+    }
+
+    Viz.text(ctx, '메모리에 쓰고 → 다시 읽는다 (왕복 2회)', w / 2, boxY + boxH + 22, c.dim, 9, 'center');
+    Viz.text(ctx, '묶음 높이 = 정점당 바이트', w / 2, h - 12, c.dim, 9, 'center');
+  });
+  if (!v) return;
+
+  if (reduce) v.t = 0.55;
+  var loop = Viz.animate(v, null, { paused: reduce });
+
+  function syncBtn(){
+    var on = !!(loop && loop.playing());
+    btnPlay.textContent = on ? '일시정지' : '재생';
+    btnPlay.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+
+  for (var ai = 0; ai < ATTRS.length; ai++){
+    (function(a){
+      var el = document.getElementById(a.id);
+      if (el) el.addEventListener('change', function(){ flags[a.key] = el.checked; update(); v.render(); });
+    })(ATTRS[ai]);
+  }
+  slider.addEventListener('input', function(){ vertsWan = +slider.value; update(); v.render(); });
+  btnPlay.addEventListener('click', function(){
+    if (!loop) return;
+    if (loop.playing()) loop.pause(); else loop.play();
+    syncBtn();
+  });
+  btnReset.addEventListener('click', function(){
+    for (var i = 0; i < ATTRS.length; i++){
+      flags[ATTRS[i].key] = false;
+      var el = document.getElementById(ATTRS[i].id);
+      if (el) el.checked = false;
+    }
+    vertsWan = 30; slider.value = '30';
+    v.t = 0; update(); v.render();
+  });
+
+  update(); v.render(); syncBtn();
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initVaryingBytes);
+else initVaryingBytes();
+</script>
+
+<script>
+/* 시뮬레이션 3 — half 와 float 를 섞었을 때 끼어드는 형 변환.
+   원인 하나당 CVT 2개가 붙고, 그 계산이 HMUL(16) 에서 FMUL(32) 로 바뀐다. */
+function initMixCvt(){
+  if (!window.Viz) return;
+  var btnPlay = document.getElementById('cvPlay');
+  var btnReset = document.getElementById('cvReset');
+  var out = document.getElementById('cvOut');
+  var verdict = document.getElementById('cvVerdict');
+  if (!btnPlay || !btnReset || !out || !verdict) return;
+
+  var CAUSES = [
+    { id: 'cvF', key: 'f' },     // f 접미사 숫자
+    { id: 'cvT', key: 'tint' },  // float 상수와 곱
+    { id: 'cvS', key: 'square' } // float 판만 있는 함수
+  ];
+  var on = { f: false, tint: false, square: false };
+  var DUR = 0.55;
+
+  var reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+  function cell(k, v, tone, over){
+    return '<div class="cell' + (over ? ' over' : '') + '"><span class="k">' + k + '</span>' +
+           '<span class="v" style="color:var(--' + tone + ')">' + v + '</span></div>';
+  }
+
+  // 원인 순서대로 세 계산. 켜진 원인의 계산은 변환 2개를 두르고 32비트로 올라간다.
+  function build(){
+    var list = [];
+    var flags = [on.f, on.tint, on.square];
+    for (var op = 0; op < 3; op++){
+      if (flags[op]){
+        list.push({ type: 'cvt', label: 'CVT 16→32' });
+        list.push({ type: 'f',   label: 'FMUL 32' });
+        list.push({ type: 'cvt', label: 'CVT 32→16' });
+      } else {
+        list.push({ type: 'h', label: 'HMUL 16' });
+      }
+    }
+    return list;
+  }
+
+  function update(){
+    var list = build();
+    var nCvt = 0, nH = 0, nF = 0;
+    for (var i = 0; i < list.length; i++){
+      if (list[i].type === 'cvt') nCvt++;
+      else if (list[i].type === 'h') nH++;
+      else nF++;
+    }
+    out.innerHTML =
+      cell('명령 수', String(list.length), 'text') +
+      cell('그중 변환', String(nCvt), nCvt > 0 ? 'warn' : 'text-dim') +
+      cell('16비트 계산', String(nH), nH > 0 ? 'accent' : 'warn') +
+      cell('32비트 계산', String(nF), nF > 0 ? 'text' : 'text-dim');
+
+    var any = on.f || on.tint || on.square;
+    if (!any){
+      verdict.className = 'verdict ok';
+      verdict.innerHTML = '세 원인을 모두 껐다. 위의 「고친 식」처럼 쓰면 변환 없이 <b>16비트 계산 셋</b>만 남는다. half 의 이득이 살아 있다.';
+    } else if (nH === 0){
+      verdict.className = 'verdict bad';
+      verdict.innerHTML = '16비트 계산이 하나도 남지 않았다. 변환 6개 + 32비트 계산 3개로 <b>명령이 3 → 9</b> — half 를 쓴 의미가 없다.';
+    } else {
+      verdict.className = 'verdict bad';
+      verdict.innerHTML = '원인 ' + (3 - nH) + '개 때문에 변환이 ' + nCvt + '개 끼고 16비트 계산이 ' + nH + '개만 남았다. 식이 float 로 올라간 부분은 <b>변환 → 32비트 계산 → 변환</b>으로 실행된다.';
+    }
+  }
+
+  var v = Viz.view('cvCvt', function(w){ return w < 520 ? 330 : 315; }, function(v){
+    var ctx = v.ctx, w = v.w, h = v.h, c = v.c;
+    if (!(w > 0) || !(h > 0)) return;
+
+    var narrow = w < 520;
+    var pad = 10;
+    var size = narrow ? 9.5 : 10.5;
+    var any = on.f || on.tint || on.square;
+
+    Viz.text(ctx, any ? '섞인 식' : '고친 식', pad, 15, any ? c.warn : c.accent, 10);
+    Viz.text(ctx, any ? 'half 와 float 가 섞였다' : 'half 만 남았다', w - pad, 15, c.dim, 9, 'right');
+
+    function parts(ps, y){
+      var x = pad;
+      ctx.font = size + 'px ui-monospace, Consolas, monospace';
+      ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      for (var i = 0; i < ps.length; i++){
+        ctx.fillStyle = ps[i].color || c.text;
+        ctx.fillText(ps[i].s, x, y);
+        x += ctx.measureText(ps[i].s).width;
+      }
+    }
+    parts([
+      { s: 'half3 c = Color * ' },
+      { s: on.f ? '0.5f' : '0.5', color: on.f ? c.warn : c.accent },
+      { s: ' * ' },
+      { s: on.tint ? 'Tint' : '(half3)Tint', color: on.tint ? c.warn : c.accent },
+      { s: ';' }
+    ], 37);
+    parts([
+      { s: 'c = ' },
+      { s: on.square ? 'Square(c)' : 'c * c', color: on.square ? c.warn : c.accent },
+      { s: ';' }
+    ], 57);
+
+    var list = build();
+    var startY = 76;
+    var gap = 3;
+    var avail = h - startY - 22;
+    var ch = Math.min(22, Math.max(14, (avail - gap * (list.length - 1)) / list.length));
+    var x0 = pad + 14, x1 = w - pad;
+
+    var step = Math.floor((v.t + 0.10) / DUR);
+    var total = list.length + 2;
+    var idx = step % total;
+    var cur = idx < list.length ? idx : -1;
+
+    for (var i = 0; i < list.length; i++){
+      var y = startY + i * (ch + gap);
+      var it = list[i];
+      Viz.roundRect(ctx, x0, y, x1 - x0, ch, 4);
+      if (it.type === 'cvt'){
+        ctx.fillStyle = c.sf2; ctx.fill();
+        ctx.strokeStyle = c.warn;
+      } else if (it.type === 'h'){
+        ctx.globalAlpha = 0.14;
+        ctx.fillStyle = c.accent; ctx.fill();
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = c.accent;
+      } else {
+        ctx.fillStyle = c.sf2; ctx.fill();
+        ctx.strokeStyle = c.line;
+      }
+      ctx.lineWidth = (i === cur) ? 2.5 : 1.2;
+      ctx.stroke();
+
+      var tone = it.type === 'cvt' ? c.warn : (it.type === 'h' ? c.accent : c.dim);
+      Viz.text(ctx, it.label, x0 + 8, y + ch / 2, tone, 9.5);
+
+      if (i === cur){
+        ctx.beginPath();
+        ctx.moveTo(x0 - 4, y + ch / 2);
+        ctx.lineTo(x0 - 12, y + ch / 2 - 5);
+        ctx.lineTo(x0 - 12, y + ch / 2 + 5);
+        ctx.closePath();
+        ctx.fillStyle = c.accent; ctx.fill();
+      }
+    }
+
+    Viz.text(ctx, '원인 하나 = 변환 2개 + 16비트 계산 1개가 32비트로', w / 2, h - 11, c.dim, 9, 'center');
+  });
+  if (!v) return;
+
+  if (reduce) v.t = 0.35;
+  var loop = Viz.animate(v, null, { paused: reduce });
+
+  function syncBtn(){
+    var onNow = !!(loop && loop.playing());
+    btnPlay.textContent = onNow ? '일시정지' : '재생';
+    btnPlay.setAttribute('aria-pressed', onNow ? 'true' : 'false');
+  }
+
+  for (var ci = 0; ci < CAUSES.length; ci++){
+    (function(ca){
+      var el = document.getElementById(ca.id);
+      if (el) el.addEventListener('change', function(){ on[ca.key] = el.checked; v.t = 0; update(); v.render(); });
+    })(CAUSES[ci]);
+  }
+  btnPlay.addEventListener('click', function(){
+    if (!loop) return;
+    if (loop.playing()) loop.pause(); else loop.play();
+    syncBtn();
+  });
+  btnReset.addEventListener('click', function(){
+    on.f = false; on.tint = false; on.square = false;
+    for (var i = 0; i < CAUSES.length; i++){
+      var el = document.getElementById(CAUSES[i].id);
+      if (el) el.checked = false;
+    }
+    v.t = 0; update(); v.render();
+  });
+
+  update(); v.render(); syncBtn();
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initMixCvt);
+else initMixCvt();
+</script>
+
+<script>
+/* 시뮬레이션 4 — 프레임 예산과 발열.
+   온도는 일 비율에 비례해 오르고 일정 속도로 식는다. 스로틀링이 오면 클럭 70% 로
+   일 시간이 늘어 프레임이 16.7 ms 를 넘고 FPS 가 떨어진다. 계수는 전부 예시값이다. */
+function initThermal(){
+  if (!window.Viz) return;
+  var btnPlay = document.getElementById('thPlay');
+  var btnReset = document.getElementById('thReset');
+  var slider = document.getElementById('thWork');
+  var sliderOut = document.getElementById('thWorkOut');
+  var halfBox = document.getElementById('thHalf');
+  var out = document.getElementById('thOut');
+  var verdict = document.getElementById('thVerdict');
+  if (!btnPlay || !btnReset || !slider || !sliderOut || !halfBox || !out || !verdict) return;
+
+  var FRAME = 16.7, MAXMS = 24;
+  var THRESH = 76, HYST = 72, CLOCK = 0.7;
+  var TAU = 4, AMB = 32, HEAT = 64, T0 = 35;
+  var MINUTES = 20;
+
+  var gpuMs = 12, halfOn = false;
+  var temp = T0, simMin = 0, history = [];
+  var throttled = false, throttleStart = null, hold = 0, uiAcc = 0;
+
+  var reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+  function calc(){
+    var work = gpuMs * (halfOn ? 0.8 : 1);
+    var eff = throttled ? work / CLOCK : work;
+    var frame = Math.max(FRAME, eff);
+    var duty = work / frame;
+    var fps = Math.min(60, 60 * FRAME / frame);
+    var idle = Math.max(0, (FRAME - eff) / FRAME * 100);
+    return { work: work, eff: eff, frame: frame, duty: duty, fps: fps, idle: idle };
+  }
+
+  function cell(k, v, tone, over){
+    return '<div class="cell' + (over ? ' over' : '') + '"><span class="k">' + k + '</span>' +
+           '<span class="v" style="color:var(--' + tone + ')">' + v + '</span></div>';
+  }
+
+  function update(){
+    var k = calc();
+    sliderOut.textContent = gpuMs.toFixed(1) + ' ms';
+    out.innerHTML =
+      cell('쉬는 시간 %', Math.round(k.idle) + ' %', k.idle > 0 ? 'accent' : 'text-dim') +
+      cell('현재 온도 (예시 단위)', temp.toFixed(1), temp >= THRESH ? 'warn' : 'text') +
+      cell('스로틀링 시작 (분)', throttleStart === null ? '아직 없음' : throttleStart.toFixed(1) + ' 분',
+           throttleStart === null ? 'text-dim' : 'warn') +
+      cell('현재 FPS', k.fps >= 59.95 ? '60' : k.fps.toFixed(1),
+           k.fps >= 59.95 ? 'text' : 'warn');
+
+    if (throttled){
+      verdict.className = 'verdict bad';
+      verdict.innerHTML = '<b>스로틀링 중.</b> 온도가 기준선을 넘어 클럭이 70% 로 내려갔다. GPU 일 시간이 ' +
+        k.work.toFixed(1) + ' → ' + k.eff.toFixed(1) + ' ms 로 늘어 프레임이 예산을 넘고, FPS 가 ' +
+        k.fps.toFixed(1) + ' 로 떨어졌다. 온도가 내려가야 풀린다.';
+    } else if (throttleStart !== null){
+      verdict.className = 'verdict ok';
+      verdict.innerHTML = '스로틀링이 ' + throttleStart.toFixed(1) + ' 분에 시작됐다가 <b>풀렸다.</b> GPU 일 시간이 ' +
+        k.eff.toFixed(1) + ' ms 로 줄어 온도가 기준선 아래로 내려왔고, FPS 가 60 으로 돌아왔다.';
+    } else if (halfOn){
+      verdict.className = 'verdict ok';
+      verdict.innerHTML = '<b>half 적용.</b> GPU 일 시간이 ' + k.work.toFixed(1) + ' ms 로 줄어 쉬는 시간이 ' +
+        Math.round(k.idle) + '% 다. 온도가 천천히 오르지만 20분 안에 기준선에 닿지 않는다.';
+    } else {
+      verdict.className = 'verdict';
+      verdict.innerHTML = '아직 스로틀링 전이다. 이대로 두면 온도가 서서히 올라 기준선(예시 76)에 닿고, 그때 클럭이 내려가며 FPS 가 떨어진다.';
+    }
+  }
+
+  var v = Viz.view('cvTh', function(w){ return w < 520 ? 320 : 300; }, function(v){
+    var ctx = v.ctx, w = v.w, h = v.h, c = v.c;
+    if (!(w > 0) || !(h > 0)) return;
+
+    var k = calc();
+    var narrow = w < 520;
+    var pad = 10;
+    var x0 = pad, x1 = w - pad;
+
+    // ── 위: 한 프레임 막대 ──
+    Viz.text(ctx, '한 프레임 — 60 fps 는 16.7 ms', x0, 14, c.text, 10);
+    Viz.text(ctx, '16.7 ms 예산', x1, 14, c.dim, 9, 'right');
+
+    var barY = 30, barH = 24;
+    var barW = x1 - x0;
+    Viz.roundRect(ctx, x0, barY, barW, barH, 5);
+    ctx.fillStyle = c.sf2; ctx.fill();
+    ctx.strokeStyle = c.line; ctx.lineWidth = 1.2; ctx.stroke();
+
+    var budgetX = x0 + (FRAME / MAXMS) * barW;
+    var workX = x0 + (Math.min(k.eff, MAXMS) / MAXMS) * barW;
+
+    if (k.eff <= FRAME){
+      ctx.fillStyle = c.accent;
+      ctx.fillRect(x0 + 1, barY + 1, Math.max(0, workX - x0 - 2), barH - 2);
+      Viz.text(ctx, k.work.toFixed(1) + ' ms', (x0 + workX) / 2, barY + barH / 2, c.sf, 9.5, 'center');
+      var idleW = x1 - workX;
+      if (idleW > 54){
+        Viz.text(ctx, '쉼 ' + Math.round(k.idle) + '%', workX + idleW / 2, barY + barH / 2, c.dim, 9, 'center');
+      }
+    } else {
+      ctx.fillStyle = c.accent;
+      ctx.fillRect(x0 + 1, barY + 1, Math.max(0, budgetX - x0 - 1), barH - 2);
+      ctx.fillStyle = c.warn;
+      ctx.fillRect(budgetX, barY + 1, Math.max(0, workX - budgetX), barH - 2);
+      Viz.text(ctx, '예산 초과', (budgetX + Math.min(workX, x1)) / 2, barY + barH / 2, c.sf, 9, 'center');
+    }
+
+    ctx.setLineDash([4, 3]);
+    ctx.strokeStyle = c.warn; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(budgetX, barY - 5); ctx.lineTo(budgetX, barY + barH + 5); ctx.stroke();
+    ctx.setLineDash([]);
+
+    Viz.text(ctx, k.fps >= 59.95 ? 'FPS 60' : 'FPS ' + k.fps.toFixed(1) + ' — 예산 초과',
+             x0, barY + barH + 16, k.fps >= 59.95 ? c.accent : c.warn, 9.5);
+    Viz.text(ctx, throttled ? '스로틀링 중 (클럭 70%, 예시)' : '스로틀링 전',
+             x1, barY + barH + 16, throttled ? c.warn : c.dim, 9, 'right');
+
+    // ── 아래: 온도 그래프 ──
+    var gy0 = narrow ? 118 : 110;
+    var gy1 = h - 28;
+    var gx0 = pad + 24, gx1 = w - pad;
+    function mx(m){ return gx0 + (Math.max(0, Math.min(MINUTES, m)) / MINUTES) * (gx1 - gx0); }
+    function my(T){ return gy1 - ((Math.max(30, Math.min(100, T)) - 30) / 70) * (gy1 - gy0); }
+
+    Viz.text(ctx, '온도 (예시 단위) — 0~20분', x0, gy0 - 12, c.text, 9.5);
+
+    var g;
+    for (g = 0; g <= 20; g += 5){
+      var gx = mx(g);
+      ctx.strokeStyle = c.line; ctx.lineWidth = 1; ctx.globalAlpha = 0.45;
+      ctx.beginPath(); ctx.moveTo(gx, gy0); ctx.lineTo(gx, gy1); ctx.stroke();
+      ctx.globalAlpha = 1;
+      Viz.text(ctx, g + '분', gx, gy1 + 10, c.dim, 9, g === 0 ? 'left' : (g === 20 ? 'right' : 'center'));
+    }
+    var temps = [30, 60, 90];
+    for (g = 0; g < temps.length; g++){
+      var ty = my(temps[g]);
+      ctx.strokeStyle = c.line; ctx.lineWidth = 1; ctx.globalAlpha = 0.45;
+      ctx.beginPath(); ctx.moveTo(gx0, ty); ctx.lineTo(gx1, ty); ctx.stroke();
+      ctx.globalAlpha = 1;
+      Viz.text(ctx, String(temps[g]), gx0 - 5, ty, c.dim, 9, 'right');
+    }
+
+    var thY = my(THRESH);
+    ctx.setLineDash([5, 4]);
+    ctx.strokeStyle = c.warn; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(gx0, thY); ctx.lineTo(gx1, thY); ctx.stroke();
+    ctx.setLineDash([]);
+    Viz.text(ctx, '스로틀링 ' + THRESH + ' (예시)', gx1 - 2, thY - 8, c.warn, 9, 'right');
+
+    if (throttleStart !== null){
+      var sx = mx(throttleStart);
+      ctx.setLineDash([3, 3]);
+      ctx.strokeStyle = c.warn; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(sx, gy0); ctx.lineTo(sx, gy1); ctx.stroke();
+      ctx.setLineDash([]);
+      var nearEnd = sx > gx1 - 30;
+      Viz.text(ctx, '시작', nearEnd ? sx - 3 : sx + 3, gy0 + 8, c.warn, 9, nearEnd ? 'right' : 'left');
+    }
+
+    if (history.length > 1){
+      ctx.strokeStyle = c.accent; ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(mx(history[0].m), my(history[0].T));
+      for (var i = 1; i < history.length; i++){
+        ctx.lineTo(mx(history[i].m), my(history[i].T));
+      }
+      ctx.stroke();
+    }
+    if (history.length > 0){
+      ctx.beginPath();
+      ctx.arc(mx(simMin), my(temp), 4.5, 0, Math.PI * 2);
+      ctx.fillStyle = temp >= THRESH ? c.warn : c.accent;
+      ctx.fill();
+    }
+
+    Viz.text(ctx, '1초 = 1분 · 20분이 지나면 잠시 뒤 처음부터', w / 2, h - 11, c.dim, 9, 'center');
+  });
+  if (!v) return;
+
+  function step(vv, t){
+    var k = calc();
+    var teq = AMB + k.duty * HEAT;
+    var dt = 1 / 60;                       // 1초 = 1분
+    temp += (teq - temp) * (1 - Math.exp(-dt / TAU));
+    if (temp > 110) temp = 110;
+    if (!throttled && temp >= THRESH){
+      throttled = true;
+      if (throttleStart === null) throttleStart = simMin;
+    } else if (throttled && temp <= HYST){
+      throttled = false;
+    }
+
+    if (simMin < MINUTES) simMin += dt;
+    else hold += dt;
+    if (simMin > MINUTES) simMin = MINUTES;
+
+    if (simMin < MINUTES && (history.length === 0 || simMin - history[history.length - 1].m >= 0.05)){
+      history.push({ m: simMin, T: temp });
+      if (history.length > 500) history.shift();
+    }
+
+    if (hold > 2){
+      temp = T0; simMin = 0; history = []; throttled = false; throttleStart = null; hold = 0;
+    }
+
+    uiAcc += dt;
+    if (uiAcc >= 0.12){ uiAcc = 0; update(); }
+  }
+
+  var loop = Viz.animate(v, step, { paused: reduce });
+
+  function syncBtn(){
+    var onNow = !!(loop && loop.playing());
+    btnPlay.textContent = onNow ? '일시정지' : '재생';
+    btnPlay.setAttribute('aria-pressed', onNow ? 'true' : 'false');
+  }
+
+  slider.addEventListener('input', function(){ gpuMs = +slider.value; update(); v.render(); });
+  halfBox.addEventListener('change', function(){ halfOn = halfBox.checked; update(); v.render(); });
+  btnPlay.addEventListener('click', function(){
+    if (!loop) return;
+    if (loop.playing()) loop.pause(); else loop.play();
+    syncBtn();
+  });
+  btnReset.addEventListener('click', function(){
+    temp = T0; simMin = 0; history = []; throttled = false; throttleStart = null; hold = 0;
+    gpuMs = 12; halfOn = false; slider.value = '12'; halfBox.checked = false;
+    v.t = 0; update(); v.render();
+  });
+
+  update(); v.render(); syncBtn();
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initThermal);
+else initThermal();
+</script>
+
+</body>
+</html>
