@@ -1,0 +1,1092 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>간접광 ① 간접광 기술의 계보 — 라이트맵에서 Lumen 까지</title>
+<meta name="note-title" content="간접광 ① 간접광 기술의 계보 — 라이트맵에서 Lumen 까지">
+<meta name="note-summary" content="벽에 튕겨 들어오는 빛(간접광)을 언리얼은 시대마다 다른 방법으로 만들어 왔다. 미리 굽는 라이트맵, 움직이는 물체용 Indirect Lighting Cache 와 Volumetric Lightmap, 하늘 전체를 하나로 보는 Sky Light, 실시간으로 계산하는 Lumen. 각각 무엇을 포기했는지 보면 UE 5.8 이 모바일에 새 방법을 넣은 이유가 보인다.">
+<meta name="note-tags" content="Lighting, GI, Lightmass, Volumetric Lightmap, Sky Light, Lumen, Mobile">
+<meta name="note-order" content="4">
+<meta name="note-category" content="조명과 그림자">
+<link rel="stylesheet" href="../assets/style.css?v=440c6c87">
+<script src="../assets/viz.js?v=1f25acfe"></script>
+<style>
+.stage canvas{touch-action:none}
+.note{font-size:.85rem;color:var(--text-dim);margin:8px 0 18px;line-height:1.6}
+.tablewrap{overflow-x:auto;margin:0 0 16px}
+.tablewrap table{margin:0}
+.tablewrap table.wide{min-width:560px}
+.tablewrap table.xwide{min-width:760px}
+.tablewrap th{white-space:nowrap}
+.num{font-family:ui-monospace,Consolas,monospace;font-size:.85rem}
+.guessbox{border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:var(--radius);padding:10px 14px;margin:0 0 18px;background:var(--surface)}
+.guessbox p{margin:0 0 8px;font-size:.92rem}
+.guessbox p:last-child{margin-bottom:0}
+details.guess{border-top:1px solid var(--line);padding-top:6px;margin-top:6px;font-size:.9rem}
+details.guess summary{cursor:pointer;color:var(--accent);font-weight:600}
+details.guess p{margin:8px 0 0;color:var(--text-dim);font-size:.88rem}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<p><a class="back" href="../index.html">&larr; 목차</a></p>
+
+<header class="site-head">
+<h1>간접광 ① 간접광 기술의 계보 — 라이트맵에서 Lumen 까지</h1>
+<p>벽에 튕겨 들어오는 빛(간접광)을 언리얼은 시대마다 다른 방법으로 만들어 왔다. 미리 굽는 라이트맵, 움직이는 물체용 Indirect Lighting Cache 와 Volumetric Lightmap, 하늘 전체를 하나로 보는 Sky Light, 실시간으로 계산하는 Lumen. 각각 무엇을 포기했는지 보면 UE 5.8 이 모바일에 새 방법을 넣은 이유가 보인다.</p>
+</header>
+
+<p class="note">간접광 시리즈: ① <b>간접광 기술의 계보 — 라이트맵에서 Lumen 까지</b> · ② <a href="light-runtime-capture-gi.html">UE 5.8 런타임 캡처 디퓨즈 — 원리와 켜는 법</a> · ③ <a href="light-runtime-capture-update.html">런타임 캡처는 언제 찍나</a></p>
+
+<article>
+
+<h2>1. 장면부터 — 창문 하나 있는 방</h2>
+
+<p>낮, 창문이 하나뿐인 방이다. 햇빛이 창으로 들어와 <b>바닥 한 구역만</b> 비춘다. 그런데 그 구역 밖의 바닥도 완전히 검지 않고, 햇빛이 닿지 않는 <b>천장도 희미하게 밝다.</b> 벽에 튕긴 빛이 방 안을 한 번 더 돌기 때문이다. 이것이 <b>간접광</b>이다.</p>
+
+<p>해가 지면 방도 같이 어두워져야 한다. 그런데 방 안을 밝히던 빛은 <b>아까 그 햇빛이 벽에 튕긴 것</b>이다. 해가 바뀌면 튕긴 빛도 바뀌어야 한다. 우리는 두 가지를 동시에 원한다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>원하는 것</th><th>내용</th></tr></thead>
+<tbody>
+<tr><td><b>① 튕긴 빛</b></td><td>햇빛이 직접 닿지 않는 천장·그늘 바닥도 밝아야 한다</td></tr>
+<tr><td><b>② 바뀌는 빛</b></td><td>해가 지면 그 밝기도 같이 어두워져야 한다</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>둘 다 정확히 해내는 방법은 비싸다. 빛이 표면에 튕길 때마다 방향을 수없이 나눠 계산해야 하기 때문이다. 그래서 언리얼은 오랫동안 <b>둘 중 하나를 포기하는</b> 방법들을 썼다. 미리 구워 두고 바뀌는 빛을 포기하거나(라이트맵), 하늘 하나로 대략 칠하고 장소를 포기하거나(Sky Light), 화면에 보이는 것만 계산하고 화면 밖을 포기하거나(SSGI). 이 페이지는 그 <b>포기 목록의 역사</b>다.</p>
+
+<h2>2. 간접광이란 — 직접광과 무엇이 다른가</h2>
+
+<p><b>직접광</b>은 광원에서 표면으로 곧장 오는 빛이다. <b>간접광</b>은 광원 → 다른 표면 → 표면으로, <b>한 번 이상 튕긴</b> 빛이다.</p>
+
+<pre><code>직접광   해 → 바닥                (바닥의 햇빛 구역)
+간접광   해 → 바닥 → 천장          (바닥에 튕긴 빛이 천장을 밝힌다)
+         해 → 바닥 → 벽 → 그늘 바닥  (두 번 튕긴 빛)</code></pre>
+
+<p>표면에 닿는 빛은 그 표면 위 <b>반구 전체</b>에서 들어오는 빛의 평균으로 계산한다. 사방에서 조금씩 들어오는 빛을 평균 내므로 결과는 <b>흐릿하다.</b> 거울처럼 또렷하게 비치는 것은 <b>스페큘러</b>라 하고, 이 페이지의 주제는 흐릿한 쪽인 <b>디퓨즈</b>다.</p>
+
+<p><b>GI(Global Illumination, 전역 조명)</b>는 이 직접광과 간접광을 함께 다루는 말이다. "GI 를 켠다" 는 말은 곧 "간접광을 계산한다" 는 뜻이다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>말</th><th>뜻</th><th>이 페이지에서</th></tr></thead>
+<tbody>
+<tr><td><b>직접광</b></td><td>광원 → 표면, 곧장</td><td>햇빛이 비추는 바닥 구역</td></tr>
+<tr><td><b>간접광</b></td><td>광원 → 다른 표면 → 표면, 튕긴 빛</td><td>천장, 그늘 바닥, 벽</td></tr>
+<tr><td><b>디퓨즈</b></td><td>표면 위 반구의 빛을 평균 낸 흐릿한 성분</td><td>이 페이지의 주제</td></tr>
+<tr><td><b>스페큘러</b></td><td>거울처럼 또렷하게 비치는 성분</td><td>반사 캡처가 다루는 쪽(3절)</td></tr>
+<tr><td><b>GI</b></td><td>직접광 + 간접광을 함께 다루는 말</td><td>전역 조명</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="guessbox">
+<p><b>먼저 예상해 보기.</b> 천장은 햇빛을 직접 받지 않는다. 튕김 0, 곧 간접광이 없으면 천장은? (A) 완전히 검다 &nbsp; (B) 햇빛 구역의 절반쯤 밝다</p>
+<details class="guess"><summary>정답 보기</summary>
+<p>(A). 이 그림에는 하늘빛이 없다. 간접광을 끄면 천장은 광원에서 곧장 오는 빛이 하나도 없어 검다. 실제 장면에서는 Sky Light 가 더해져 완전히 검지는 않다(5절).</p>
+</details>
+</div>
+
+<h3>그림 1 — 빛이 튕긴다</h3>
+
+<p><b>무엇을 보고 있나.</b> 창문 하나 있는 방을 옆에서 자른 단면이다. 햇빛이 창으로 들어와 바닥 왼쪽 구역을 비추고, 빛 알갱이가 바닥 → 천장·벽으로 튕겨 다닌다. 튕길 때마다 알갱이가 옅어진다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>그림의 요소</th><th>무엇인가</th></tr></thead>
+<tbody>
+<tr><td><b>왼쪽 벽의 빈 구간</b></td><td>창문. 햇빛이 여기로 들어온다</td></tr>
+<tr><td><b>노란 띠</b></td><td>직접광이 닿는 바닥 구역</td></tr>
+<tr><td><b>움직이는 점</b></td><td>빛 알갱이. 튕길 때마다 옅어진다 — 옅을수록 여러 번 튕긴 빛이다</td></tr>
+<tr><td><b>네 사각형의 진하기</b></td><td>그 영역의 밝기 — 진할수록 밝다. 위에 숫자가 있다</td></tr>
+<tr><td><b>숫자</b></td><td>그 영역의 밝기(예시 단위). 직접광 1.0 을 기준으로 한 상대값</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>무엇을 보면 되나.</b> <b>튕김</b>을 0 으로 내리면 천장과 그늘 바닥 숫자가 0 이 되고 사각형이 사라진다. 1 → 2 → 3 으로 올리면 숫자가 늘지만 <b>늘어나는 폭은 점점 줄어든다.</b> <b>Indirect Lighting Intensity</b> 는 튕긴 빛 전체에 곱해지는 세기다.</p>
+
+<div class="panel">
+  <div class="ctl">
+    <button type="button" id="giPlay" aria-pressed="true">일시정지</button>
+    <button type="button" id="giReset">처음으로</button>
+  </div>
+  <div class="ctl">
+    <label for="giBounces">NumIndirectLightingBounces <span class="val" id="giBouncesOut">3</span> <span class="hint">0 은 비교용 — 엔진 UI 최솟값은 1</span></label>
+    <input type="range" id="giBounces" min="0" max="4" step="1" value="3">
+  </div>
+  <div class="ctl">
+    <label for="giInt">Indirect Lighting Intensity <span class="val" id="giIntOut">1.0</span></label>
+    <input type="range" id="giInt" min="0" max="2" step="0.1" value="1">
+  </div>
+  <div class="stage" data-sim="gi-bounce"><canvas id="cvGi" aria-label="창문 하나 있는 방의 단면. 햇빛이 창으로 들어와 바닥 왼쪽을 비추고, 빛 알갱이가 바닥에서 천장과 벽으로 튕기며 옅어진다. 천장·벽·그늘 바닥·햇빛 바닥 네 영역이 밝기에 따라 칠해지고 숫자가 표시된다."></canvas></div>
+  <div class="readout" id="giOut"></div>
+  <p class="verdict" id="giVerdict"></p>
+</div>
+
+<p class="try"><b>해 볼 것.</b> <b>튕김</b>을 1 → 2 → 3 으로 하나씩 올리며 <b>천장</b> 숫자를 보라. 1회에서 크게 늘고, 그 뒤로는 조금씩만 는다. 3 에서 4 로 올려도 눈에 띄는 차이가 작다. <b>튕김 0</b> 으로 내리면 천장이 0 이 되어 사각형이 사라지는 것도 확인하라.</p>
+
+<p class="small">밝기·시간 계수는 개념을 보이기 위한 예시값이다. 엔진 기본값은 본문 표를 본다.</p>
+
+<h2>3. 한눈에 보는 계보</h2>
+
+<p>아래 표가 이 페이지의 지도다. 각 방법이 <b>무엇을 담고, 무엇을 포기했는지</b>를 한 줄씩 적었다. 뒤 절에서 하나씩 본다.</p>
+
+<div class="tablewrap">
+<table class="wide xwide">
+<thead><tr><th>방법</th><th>언제부터</th><th>무엇을 담나</th><th>움직이는 물체</th><th>조명이 바뀌면</th><th>포기한 것</th></tr></thead>
+<tbody>
+<tr><td><b>Lightmass 라이트맵</b></td><td>UE3 부터</td><td>미리 굽기(빌드). 정적 물체 표면에 텍스처로</td><td>못 읽는다 — 따로 샘플을 읽어야 한다(4절)</td><td>다시 구워야 한다</td><td><b>바뀌는 빛</b></td></tr>
+<tr><td><b>Indirect Lighting Cache (ILC)</b></td><td>UE4</td><td>공간에 띄엄띄엄 놓은 샘플. 컴포넌트 하나에 값 하나를 CPU 가 보간</td><td>읽는다</td><td>다시 구워야 한다</td><td><b>큰 물체의 정확도</b></td></tr>
+<tr><td><b>Volumetric Lightmap</b></td><td>4.18 부터 기본</td><td>형상 주변에 촘촘한 3D 격자. 픽셀마다 GPU 가 보간. 모바일 베이스 패스도 읽는다</td><td>읽는다</td><td>다시 구워야 한다</td><td><b>메모리</b> — 셀 크기를 절반으로 하면 최대 8배</td></tr>
+<tr><td><b>Sky Light</b></td><td>UE4</td><td>하늘 전체를 큐브맵으로 찍어 SH(구면 조화 함수)로 바꿔 쓴다. 레벨에 하나</td><td>어디서나 같은 값</td><td>다시 찍으면 따라간다</td><td><b>장소 구분</b> — 가리개가 없으면 실내도 하늘빛</td></tr>
+<tr><td><b>Reflection Capture (Sphere/Box)</b></td><td>UE4</td><td>한 점에서 큐브맵을 찍어 둔다. 원래 용도는 스페큘러 반사</td><td>위치마다 캡처 값을 읽는다</td><td>다시 찍어야 한다</td><td><b>실행 중 갱신</b> — 기본은 미리 계산</td></tr>
+<tr><td><b>Light Propagation Volumes (LPV)</b></td><td>UE4</td><td>UE4 의 실시간 GI. UE 5.8 렌더러 소스에는 구현이 없다(UE5 에서 빠짐). 4.27 문서만 남아 있다</td><td>—</td><td>실시간</td><td>UE5 에서 <b>사라짐</b></td></tr>
+<tr><td><b>SSGI</b></td><td>UE4</td><td>화면에 보이는 것만으로 계산(<code>r.DynamicGlobalIlluminationMethod</code> 2)</td><td>—</td><td>실시간</td><td><b>화면 밖</b></td></tr>
+<tr><td><b>Lumen</b></td><td>UE5</td><td>실시간 GI·반사(<code>r.DynamicGlobalIlluminationMethod</code> 1)</td><td>실시간으로 읽는다</td><td>실시간</td><td><b>비용, 모바일 렌더러</b></td></tr>
+<tr><td><b>(UE 5.8) 런타임 반사 캡처 디퓨즈</b></td><td>5.8</td><td>모바일 디퍼드에서 반사 캡처의 흐린 밉을 디퓨즈 간접광으로(<code>r.Mobile.DiffuseFromCapture</code>)</td><td>캡처 위치마다 읽는다</td><td>다시 찍으면 따라간다</td><td>2~3 편 참고 — <a href="light-runtime-capture-gi.html">② 편</a></td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>반사 캡처의 설정.</b> Sphere 캡처는 <code>InfluenceRadius</code>, Box 캡처는 <code>BoxTransitionDistance</code> 로 영향 범위를 정한다. 큐브맵 해상도는 <code>r.ReflectionCaptureResolution</code> 기본 128(2의 거듭제곱)이다. 미리 계산해 두므로 실행 비용이 거의 없고, 그래서 조명이 바뀌어도 스스로 갱신하지 않는다 — 5.8 의 런타임 반사 캡처가 이 점을 바꾼다(<a href="light-runtime-capture-gi.html">② 편</a>).</p>
+
+<p class="note">모바일 렌더러(ES3.1)에서 도는 방법은 라이트맵·Volumetric Lightmap·Sky Light·반사 캡처, 그리고 5.8 의 런타임 캡처 디퓨즈다. Lumen 과 SSGI 는 데스크톱 렌더러의 방법이다(<a href="rbase-platforms.html">플랫폼과 기능 등급</a>).</p>
+
+<h2>4. 구운 빛 — 라이트맵과 움직이는 물체</h2>
+
+<p><b>언제 쓰는가.</b> 위치와 세기가 <b>바뀌지 않는 빛</b>(시간이 멈춘 해, 가로등, 천장 등)으로 실내를 채울 때다. 라이트맵은 미리 굽는(빌드하는) 방식이라 실행 중 비용이 거의 없고, 휴대폰에서도 쓸 수 있다. 대신 <b>빛이 바뀌면 다시 구워야 한다.</b></p>
+
+<p><b>어떻게 쓰는가.</b> 라이트맵은 정적(Static) 물체 표면에만 붙는다. 움직이는 캐릭터는 자기 표면에 라이트맵이 없으므로, <b>공간에 저장해 둔 샘플</b>을 읽어 주변의 간접광을 가져온다. 그 샘플을 만드는 방법이 시대순으로 ILC → Volumetric Lightmap 이다. World Settings → Lightmass 에서 고른다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>항목</th><th>기본값</th><th>무엇을 정하나</th></tr></thead>
+<tbody>
+<tr><td><code>Volume Lighting Method</code></td><td>Volumetric Lightmap</td><td>샘플을 만드는 방법. <b>Sparse Volume Lighting Samples</b> 로 바꾸면 ILC 로 돌아간다</td></tr>
+<tr><td><code>VolumetricLightmapDetailCellSize</code></td><td>200</td><td>VLM 격자 한 칸의 크기(cm). 작을수록 촘촘하고 메모리를 많이 쓴다</td></tr>
+<tr><td><code>NumIndirectLightingBounces</code></td><td>3</td><td>빛을 몇 번 튕겨 계산할지(UI 범위 1~10)</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>샘플을 읽는 쪽도 손볼 수 있다. 라이트 프로퍼티 <code>Indirect Lighting Intensity</code>(<code>IndirectLightingIntensity</code>)는 그 라이트가 만드는 간접광의 세기를 조절한다 — 그림 1 의 두 번째 슬라이더다. 모바일 베이스 패스 셰이더(<code>MobileBasePassPixelShader.usf</code>)도 Volumetric Lightmap 을 읽으므로, 움직이는 물체의 간접광은 모바일에서도 VLM 값으로 칠해진다.</p>
+
+<p>엔진 주석은 뒤쪽 튕김에 대해 이렇게 적는다 — <b>빌드 시간에는 큰 영향이 없지만 눈에 띄는 효과가 훨씬 작다</b>(재질 디퓨즈 색이 1 에 가까울 때는 빼고). 다시 말해 3 → 4 로 올려도 화면은 조금만 밝아진다. 그림 1 에서 숫자가 갈수록 덜 늘던 것과 같은 이유다.</p>
+
+<p><b>깨지는 장면 — 큰 물체가 한 색으로.</b> ILC 는 컴포넌트(물체) 하나에 값 하나를 CPU 에서 보간한다. 그래서 바닥·건물처럼 <b>큰 메시</b>는 한 색으로 칠해진다. 공식 문서도 ILC 가 작은 물체에는 괜찮지만 건물·바닥 같은 큰 메시에는 잘 맞지 않는다고 적는다. Volumetric Lightmap 은 픽셀마다 보간하므로 이 문제를 줄였다(4.18 부터 기본).</p>
+
+<p><b>깨지는 장면 — 셀이 크면 경계가 번진다.</b> 셀이 크면 좁은 그림자 경계를 캐릭터가 지날 때 그 경계가 <b>번져 보인다.</b> 밝은 쪽과 어두운 쪽의 중간값이 셀 폭만큼 넓게 퍼지기 때문이다. 셀을 절반으로 줄이면 메모리가 최대 8배가 되므로(엔진 주석), 정확도와 메모리를 맞바꾸는 설정이다.</p>
+
+<p><b>상황 시나리오.</b> 좁은 복도에 천장 등이 만든 날카로운 그림자 경계가 바닥에 서 있고, 캐릭터가 그 경계를 걸어 지난다. 셀이 200 cm 면 경계가 200 cm 폭으로 번져, 캐릭터가 경계에 가까워질 때부터 서서히 밝아진다. 셀을 50 cm 로 줄이면 경계가 좁아져 발끝이 닿는 순간 바뀐다 — 대신 같은 공간의 셀 수가 64배가 된다.</p>
+
+<div class="guessbox">
+<p><b>먼저 예상해 보기.</b> 공이 밝은 곳과 그림자 경계에 반쯤 걸쳐 있다. ILC 방식에서 공은? (A) 반은 밝고 반은 어둡다 &nbsp; (B) 공 전체가 중간 밝기 한 색</p>
+<details class="guess"><summary>정답 보기</summary>
+<p>(B). ILC 는 컴포넌트마다 <b>한 번만</b> 보간한다. 공 중심 위치의 값 하나가 공 전체에 적용되므로, 공이 경계에 걸쳐 있어도 한 색이다. Volumetric Lightmap 은 픽셀마다 보간해 한쪽만 어두워진다.</p>
+</details>
+</div>
+
+<h3>그림 2 — 움직이는 공과 구운 빛</h3>
+
+<p><b>무엇을 보고 있나.</b> 같은 복도 단면을 위아래 두 줄에 <b>동시에</b> 그렸다. 왼쪽 절반은 밝은 구역, 오른쪽 절반은 그림자 구역이고 경계는 날카롭다. 공 하나가 두 줄에서 같은 위치로 좌우로 왕복한다. 위 줄은 ILC, 아래 줄은 Volumetric Lightmap 이 그 공을 어떻게 칠하는지 본다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>그림의 요소</th><th>무엇인가</th></tr></thead>
+<tbody>
+<tr><td><b>왼쪽 절반 / 오른쪽 절반</b></td><td>밝은 구역 / 그림자 구역. 사이의 세로 점선이 경계다</td></tr>
+<tr><td><b>위 줄의 작은 점</b></td><td>ILC 샘플. 바닥 위에 띄엄띄엄 놓인다(예시 간격)</td></tr>
+<tr><td><b>위 줄의 공 색</b></td><td>공 중심에서 가장 가까운 두 샘플을 보간한 <b>값 하나</b></td></tr>
+<tr><td><b>아래 줄의 세로줄</b></td><td>Volumetric Lightmap 격자. 간격이 <code>VolumetricLightmapDetailCellSize</code> 다</td></tr>
+<tr><td><b>아래 줄의 공 띠</b></td><td>공을 세로 띠로 나눠 띠마다 그 위치의 격자 값을 칠한다</td></tr>
+<tr><td><b>숫자</b></td><td>공 밝기(예시 단위). 직접광 1.0 기준</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>무엇을 보면 되나.</b> 공을 경계 위에 세워 두면 위 줄은 <b>한 색</b>, 아래 줄은 <b>한쪽만 어둡다.</b> 공 지름을 키우면 위 줄의 한 색 문제가 커진다 — 바닥·건물이 겪는 문제와 같다. 셀 크기를 키우면 아래 줄의 경계가 번지고, 줄이면 날카로워진다.</p>
+
+<div class="panel">
+  <div class="ctl">
+    <button type="button" id="vlPlay" aria-pressed="true">일시정지</button>
+    <button type="button" id="vlReset">처음으로</button>
+  </div>
+  <div class="ctl">
+    <label for="vlCell">VolumetricLightmapDetailCellSize <span class="val" id="vlCellOut">200 cm</span> <span class="hint">UI 범위 50~1000</span></label>
+    <input type="range" id="vlCell" min="50" max="1000" step="50" value="200">
+  </div>
+  <div class="ctl">
+    <label for="vlBall">공 지름 (예시, cm) <span class="val" id="vlBallOut">200 cm</span></label>
+    <input type="range" id="vlBall" min="50" max="800" step="50" value="200">
+  </div>
+  <div class="stage" data-sim="gi-vlm"><canvas id="cvVl" aria-label="같은 복도를 위아래 두 줄로 그린다. 위 줄은 Indirect Lighting Cache 로 공 전체가 한 색이고, 아래 줄은 Volumetric Lightmap 으로 공을 세로 띠로 나눠 칠해 경계를 지날 때 한쪽만 어두워진다. 셀 크기와 공 지름을 바꿀 수 있다."></canvas></div>
+  <div class="readout" id="vlOut"></div>
+  <p class="verdict" id="vlVerdict"></p>
+</div>
+
+<p class="try"><b>해 볼 것.</b> 공이 경계에 걸쳐 있을 때(잠시 기다리면 지나간다) 위 줄과 아래 줄을 비교하라. 위 줄은 <b>한 색</b>, 아래 줄은 <b>왼쪽만 밝다.</b> <b>공 지름</b>을 800 으로 키우면 위 줄의 한 색 문제가 커진다. <b>셀 크기</b>를 1000 으로 키우면 아래 줄의 경계가 복도 절반으로 번지고, 50 으로 줄이면 날카로워진다.</p>
+
+<p class="small">밝기·시간 계수는 개념을 보이기 위한 예시값이다. 엔진 기본값은 본문 표를 본다.</p>
+
+<h2>5. 바뀌는 빛 — 구운 값의 한계와 Sky Light</h2>
+
+<p><b>언제 쓰는가.</b> 해가 움직이는 야외, 또는 낮 → 밤으로 바뀌는 장면이다. 라이트맵의 간접광은 <b>구운 순간의 값</b>이라 해가 움직여도 따라가지 않는다. 그래서 해가 진 뒤에도 벽에 정오의 간접광이 남는다.</p>
+
+<p><b>어떻게 쓰는가.</b> 하늘 전체의 빛을 담당하는 Sky Light 는 <b>다시 찍을 수 있다.</b> 하늘을 큐브맵으로 찍어 SH(구면 조화 함수 — 방향별 밝기를 숫자 몇 개로 줄인 것)로 바꿔 쓰는데, 블루프린트의 <b>Recapture Sky</b> 노드로 실행 중에 다시 찍을 수 있고 실시간 캡처 옵션도 있다. 해 질 녘 하늘처럼 하늘 자체가 바뀌는 경우에 쓴다.</p>
+
+<p><b>깨지는 장면 — 동굴 안도 하늘빛.</b> Sky Light 는 레벨에 하나이고 <b>위치 정보가 없다.</b> SH 하나로 방향별 밝기만 담으므로, 가림(지역 그림자) 처리를 하지 않으면 <b>동굴 안쪽도 입구와 똑같이</b> 하늘빛을 받는다. Sky Light 는 지역 그림자를 지원해 실내가 하늘빛을 받지 않게 할 수 있지만, 그 처리를 켜지 않은 상태의 기본 동작은 "어디서나 같은 하늘빛" 이다. UE 5.8 모바일 디퍼드의 하늘 디퓨즈도 <code>GetSkySHDiffuseSimple(노멀) × SkyLightColor</code> — <b>SH 하나, 위치 정보 없음</b>이다(<code>MobileDeferredShading.usf</code>).</p>
+
+<p><b>상황 시나리오.</b> 해 질 녘, 창밖 하늘은 붉다. 그런데 정오에 구운 실내는 여전히 밝고 노랗다. 벽에 남은 간접광이 정오의 햇빛이기 때문이다. Sky Light 를 다시 찍으면 하늘빛은 붉게 바뀌지만, 실내 깊숙한 곳까지 같은 붉은 빛이 들어와 동굴처럼 밝아진다. <b>바뀌는 빛과 장소 구분을 동시에</b> 얻으려면 다음 절의 실시간 GI 가 필요하다.</p>
+
+<div class="guessbox">
+<p><b>먼저 예상해 보기.</b> 라이트맵을 정오에 구웠다. 해가 지면 동굴 안 간접광은? (A) 같이 어두워진다 &nbsp; (B) 정오 밝기 그대로</p>
+<details class="guess"><summary>정답 보기</summary>
+<p>(B). 라이트맵의 간접광은 구운 순간의 값이다. 해가 움직여도 다시 빌드하기 전까지 그대로다. 직접광(햇빛)만 해를 따라간다.</p>
+</details>
+</div>
+
+<h3>그림 3 — 해가 움직이면</h3>
+
+<p><b>무엇을 보고 있나.</b> 같은 장면 세 칸을 나란히 그렸다. 바깥 땅과, 입구가 오른쪽인 동굴이다. 위에서 해가 원호를 따라 움직이고(정오 → 해 질 녘 → 밤 → 다시 정오), 세 칸은 각 방법이 동굴 안 간접광을 어떻게 만드는지 보여 준다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>그림의 요소</th><th>무엇인가</th></tr></thead>
+<tbody>
+<tr><td><b>세 칸</b></td><td>왼쪽부터 라이트맵 / Sky Light 만 / 실시간 GI(Lumen 처럼)</td></tr>
+<tr><td><b>위의 원</b></td><td>해. 원호를 따라 움직이고, 지평선 아래로 가면 밤이다</td></tr>
+<tr><td><b>하늘의 색·진하기</b></td><td>시간에 따른 하늘 밝기. 정오는 accent, 해 질 녘은 warn, 밤은 어둡다</td></tr>
+<tr><td><b>동굴 안 진하기</b></td><td>동굴 안 간접광. 칸 3 은 입구에서 안쪽으로 갈수록 어두워진다</td></tr>
+<tr><td><b>숫자와 %</b></td><td>동굴 안 간접광(예시 단위)과 칸 3 과의 차이. 30% 를 넘으면 주황색</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>무엇을 보면 되나.</b> 해를 <b>0° 근처(해 질 녘)</b>로 두고 세 칸의 동굴 안을 비교하라. 칸 1 은 정오 값 그대로 밝고, 칸 2 는 동굴 안쪽 끝까지 입구와 같은 밝기다. 칸 3 만 해와 하늘을 따라 어두워지고 안쪽일수록 어둡다. 밤에는 칸 1·2 의 차이가 가장 크게 벌어진다.</p>
+
+<div class="panel">
+  <div class="ctl">
+    <button type="button" id="smPlay" aria-pressed="true">일시정지</button>
+    <button type="button" id="smReset">처음으로</button>
+  </div>
+  <div class="ctl">
+    <label for="smSun">해 높이 (Directional Light 회전, 예시 °) <span class="val" id="smSunOut">90°</span></label>
+    <input type="range" id="smSun" min="-20" max="90" step="1" value="90">
+  </div>
+  <div class="ctl">
+    <label for="smSpeed">시간 배속 (예시) <span class="val" id="smSpeedOut">1.0×</span></label>
+    <input type="range" id="smSpeed" min="0.2" max="3" step="0.1" value="1">
+  </div>
+  <div class="stage" data-sim="gi-sun"><canvas id="cvSm" aria-label="동굴 장면 세 칸. 해가 원호를 따라 움직이며 하늘색이 바뀐다. 라이트맵 칸은 동굴 안 간접광이 정오 값 그대로이고, Sky Light 칸은 동굴 안이 바깥과 같은 밝기이며, 실시간 GI 칸만 해를 따라 바뀌고 안쪽일수록 어둡다. 해 높이와 시간 배속을 바꿀 수 있다."></canvas></div>
+  <div class="readout" id="smOut"></div>
+  <p class="verdict" id="smVerdict"></p>
+</div>
+
+<p class="try"><b>해 볼 것.</b> <b>해 높이</b>를 0 근처로 내려 보라. 칸 1 은 정오 밝기 그대로라 칸 3 과의 차이가 커지고 숫자가 주황색이 된다. 칸 2 에서 동굴 안쪽 끝이 입구와 같은 밝기인 것도 확인하라. 재생해 두면 해가 원호를 따라 한 바퀴 돌며 세 칸의 차이가 커졌다 작아졌다 한다. <b>시간 배속</b>으로 한 바퀴 도는 속도를 바꿀 수 있다.</p>
+
+<p class="small">밝기·시간 계수는 개념을 보이기 위한 예시값이다. 엔진 기본값은 본문 표를 본다.</p>
+
+<h2>6. Lumen — 둘 다 해내는 대신 비싸다</h2>
+
+<p><b>언제 쓰는가.</b> 해가 움직이고, 빛이 바뀌고, 실내와 실외가 섞이는 장면에서 <b>바뀌는 빛과 장소 구분을 동시에</b> 원할 때다. Lumen 은 UE5 의 실시간 GI·반사로, 라이트맵을 다시 굽지 않고도 간접광이 조명을 따라간다.</p>
+
+<p><b>어떻게 동작하나.</b> Lumen 은 주변 표면의 조명을 <b>Surface Cache</b>(표면의 자동 매개변수화)에 저장해 두고, 화면 추적을 먼저 한다. 화면에서 찾지 못하면 더 확실한 추적(거리장·하드웨어 레이트레이싱)으로 넘어간다. 그래서 화면 밖에서 들어오는 빛도 어느 정도 잡는다.</p>
+
+<p><b>어떻게 켜는가.</b> Project Settings → Rendering 에서 두 항목을 바꾼다. 둘 다 <b>프로젝트 기본값</b>이며 확장성(scalability) 설정이 아니다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>항목</th><th>값</th><th>뜻</th></tr></thead>
+<tbody>
+<tr><td rowspan="4"><code>r.DynamicGlobalIlluminationMethod</code></td><td>0</td><td>None — 라이트맵에 구울 수는 있다</td></tr>
+<tr><td><b>1</b></td><td><b>Lumen</b> — 실시간 GI</td></tr>
+<tr><td>2</td><td>SSGI — 화면 정보로만, 싸다</td></tr>
+<tr><td>3</td><td>Plugin — 플러그인이 제공</td></tr>
+<tr><td rowspan="3"><code>r.ReflectionMethod</code></td><td>0</td><td>None — 배치한 Reflection Capture·Planar Reflection·Sky Light 를 쓴다</td></tr>
+<tr><td><b>1</b></td><td><b>Lumen</b> — 실시간 반사</td></tr>
+<tr><td>2</td><td>SSR — 화면 공간 반사</td></tr>
+</tbody>
+</table>
+</div>
+
+<pre><code>[/Script/Engine.RendererSettings]
+r.DynamicGlobalIlluminationMethod=1
+r.ReflectionMethod=1</code></pre>
+
+<p><b>깨지는 장면 — 모바일에서 안 돈다.</b> Lumen GI 는 <b>플랫폼 조건</b>이 있다. <code>RenderUtils.cpp</code> 의 <code>DoesPlatformSupportLumenGI()</code> 는 셰이더 플랫폼이 Lumen GI 를 지원하고, <b>SM6 이거나 Vulkan SM5·Metal SM5</b> 이고, <b>Forward 셰이딩이 아니어야</b> 한다고 본다(<a href="rbase-forward-deferred.html">Forward 와 Deferred</a>). 모바일 렌더러의 셰이더 플랫폼(ES3.1 — OpenGL ES3.1·Vulkan ES3.1 안드로이드, Metal ES3.1 iOS)에는 Lumen GI 지원 표시가 없다. 그래서 모바일 렌더러에서는 켜지지 않는다(<a href="rbase-platforms.html">플랫폼과 기능 등급</a>). 고급 안드로이드 기기에서 데스크톱 렌더러(Vulkan SM5)로 Lumen 을 켜는 <b>실험 기능</b>이 5.4 부터 있지만, 공식 문서는 데스크톱 렌더러 자체가 모바일 포워드·디퍼드보다 훨씬 비싸고 <b>출시용으로 권하지 않는다</b>고 적는다.</p>
+
+<p><b>상황 시나리오.</b> 해 질 녘 정원. 라이트맵에서는 그늘 속 화단이 정오 색으로 남는다. Lumen 에서는 해가 낮아지면 화단의 간접광도 붉게 물들고, 해가 지면 같이 어두워진다. 대신 프레임 비용이 늘어난다 — 이것이 Lumen 의 포기한 것이다.</p>
+
+<h2>7. 그래서 UE 5.8 의 모바일 방법</h2>
+
+<p>정리하면 모바일 렌더러에는 <b>Lumen 이 없다.</b> 구운 빛은 <b>바뀌는 빛을 못 따라가고</b>, Sky Light 는 <b>장소를 모른다.</b> 세 방법 모두 모바일에서 무언가를 포기한다.</p>
+
+<p>UE 5.8 은 네 번째 길을 모바일 디퍼드에 넣었다. <b>런타임 반사 캡처 디퓨즈</b> — 반사 캡처를 실행 중에 찍고, 그 큐브맵의 흐린 밉을 <b>디퓨즈 간접광</b>으로 쓰는 방법이다. 캡처는 위치를 가지므로 장소를 구분하고, 다시 찍을 수 있으므로 조명 변화를 따라간다. 켜는 스위치는 <code>r.Mobile.DiffuseFromCapture</code> 이고, 런타임 반사 캡처(<code>r.ReflectionCapture.Runtime=1</code>)가 필요하다. 원리와 켜는 법은 <a href="light-runtime-capture-gi.html">② 편</a>, 언제 다시 찍는지는 <a href="light-runtime-capture-update.html">③ 편</a>에서 다룬다.</p>
+
+<div class="tablewrap">
+<table class="wide">
+<thead><tr><th></th><th>라이트맵</th><th>Sky Light</th><th>Lumen</th><th>런타임 캡처 디퓨즈</th></tr></thead>
+<tbody>
+<tr><td><b>장소 구분</b></td><td>예 — 구운 위치마다</td><td>아니오 — SH 하나</td><td>예</td><td>예 — 캡처 위치마다</td></tr>
+<tr><td><b>조명 변화</b></td><td>다시 구워야</td><td>다시 찍으면 따라감(하늘만)</td><td>실시간</td><td>다시 찍으면 따라감</td></tr>
+<tr><td><b>모바일 렌더러</b></td><td>예</td><td>예</td><td>아니오</td><td>예 — 모바일 디퍼드</td></tr>
+<tr><td><b>비용</b></td><td>낮음 — 빌드 때</td><td>낮음</td><td>높음</td><td>중간 — 다시 찍을 때</td></tr>
+</tbody>
+</table>
+</div>
+
+<p class="note">모바일 렌더러의 렌더링 구조와 비용은 <a href="rbase-mobile-gpu.html">모바일 GPU</a> 편에서 다룬다.</p>
+
+<h2>8. 공식 문서</h2>
+
+<ul>
+<li><a href="https://dev.epicgames.com/documentation/unreal-engine/volumetric-lightmaps-in-unreal-engine">Volumetric Lightmaps</a> — Volumetric Lightmap 이 ILC 를 대신하게 된 배경과 두 방법의 차이.</li>
+<li><a href="https://dev.epicgames.com/documentation/unreal-engine/indirect-lighting-cache-in-unreal-engine">Indirect Lighting Cache</a> — ILC 가 샘플을 두고 컴포넌트마다 보간하는 방식과 한계.</li>
+<li><a href="https://dev.epicgames.com/documentation/unreal-engine/lightmass-basics-in-unreal-engine">Lightmass Basics</a> — 라이트맵을 굽는 Lightmass 의 기본.</li>
+<li><a href="https://dev.epicgames.com/documentation/unreal-engine/sky-lights-in-unreal-engine">Sky Lights</a> — Sky Light 의 캡처와 다시 찍기, 지역 그림자.</li>
+<li><a href="https://dev.epicgames.com/documentation/unreal-engine/reflections-captures-in-unreal-engine">Reflection Captures</a> — Sphere·Box 반사 캡처와 그 설정.</li>
+<li><a href="https://docs.unrealengine.com/4.27/BuildingWorlds/LightingAndShadows/LightPropagationVolumes">Light Propagation Volumes (4.27, 옛 문서)</a> — UE5 에서 빠진 LPV 의 옛 설명.</li>
+<li><a href="https://dev.epicgames.com/documentation/unreal-engine/lumen-technical-details-in-unreal-engine">Lumen Technical Details</a> — Lumen 의 Surface Cache·추적 방식과 플랫폼 조건.</li>
+<li><a href="https://dev.epicgames.com/documentation/unreal-engine/using-lumen-global-illumination-on-mobile-in-unreal-engine">Using Lumen GI on Mobile</a> — 모바일에서의 Lumen 실험 지원과 권장하지 않는 이유.</li>
+<li><a href="https://www.unrealengine.com/en-US/tech-blog/unreal-engine-5-goes-all-in-on-dynamic-global-illumination-with-lumen">UE5 Lumen 기술 블로그</a> — Lumen 이 동적 전역 조명을 다루는 방식의 개요.</li>
+</ul>
+
+</article>
+
+<footer class="site-foot">
+<p>이 편은 간접광을 만드는 방법들이 각각 무엇을 포기했는지 봤다. 모바일에서 장소 구분과 조명 변화를 함께 얻는 새 방법은 <a href="light-runtime-capture-gi.html">② 편</a>에서 이어진다.</p>
+</footer>
+
+</div>
+
+<script>
+/* 시뮬레이션 1 — 빛이 튕긴다.
+   반사율 0.5, 튕김 k 의 기여 = 0.5^k × 영역 계수 × Indirect Lighting Intensity.
+   직접광은 햇빛 구역 1.0 뿐이고, 계수는 전부 예시값이다. */
+function initGiBounce(){
+  if (!window.Viz) return;
+  var btnPlay = document.getElementById('giPlay');
+  var btnReset = document.getElementById('giReset');
+  var sB = document.getElementById('giBounces'), sBOut = document.getElementById('giBouncesOut');
+  var sI = document.getElementById('giInt'), sIOut = document.getElementById('giIntOut');
+  var out = document.getElementById('giOut');
+  var verdict = document.getElementById('giVerdict');
+  if (!btnPlay || !btnReset || !sB || !sBOut || !sI || !sIOut || !out || !verdict) return;
+
+  var COEF = { sun: 0.30, shade: 0.55, wall: 0.60, ceil: 0.45 };
+  var bounces = 3, intensity = 1;
+  var N = 18, parts = [], seed = 20261204;
+
+  function rnd(){
+    seed = (seed * 1664525 + 1013904223) % 4294967296;
+    return seed / 4294967296;
+  }
+  for (var pi = 0; pi < N; pi++){
+    var r = [];
+    for (var ri = 0; ri < 8; ri++) r.push(rnd());
+    parts.push({ r: r, off: rnd() * 6 });
+  }
+
+  var reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+  function calc(){
+    var sum = 0;
+    for (var k = 1; k <= bounces; k++) sum += Math.pow(0.5, k);
+    var s = sum * intensity;
+    return {
+      sum: s,
+      sun: 1 + COEF.sun * s,
+      shade: COEF.shade * s,
+      wall: COEF.wall * s,
+      ceil: COEF.ceil * s
+    };
+  }
+
+  function cell(k, v, tone){
+    return '<div class="cell"><span class="k">' + k + '</span>' +
+           '<span class="v" style="color:var(--' + tone + ')">' + v + '</span></div>';
+  }
+
+  function update(){
+    var b = calc();
+    var first = COEF.ceil * 0.5 * intensity;
+    var ratio = (bounces >= 1 && first > 1e-6) ? (b.ceil / first * 100) : null;
+    var ratioTxt = ratio === null ? '—' : (Math.round(ratio) + ' %');
+
+    sBOut.textContent = String(bounces);
+    sIOut.textContent = intensity.toFixed(1);
+
+    out.innerHTML =
+      cell('천장 밝기', b.ceil.toFixed(2), b.ceil > 0 ? 'text' : 'text-dim') +
+      cell('그늘 바닥 밝기', b.shade.toFixed(2), b.shade > 0 ? 'text' : 'text-dim') +
+      cell('튕김 1회만 했을 때 대비', ratioTxt, ratio === null ? 'text-dim' : (ratio > 101 ? 'accent' : 'text')) +
+      cell('튕긴 빛 합 (예시 배율)', b.sum.toFixed(3), 'text-dim');
+
+    if (bounces === 0){
+      verdict.className = 'verdict bad';
+      verdict.innerHTML = '<b>간접광 없음.</b> 천장과 그늘 바닥이 0 이다 — 직접광만 남았다. 엔진 UI 의 최솟값은 1 이라 실제로는 0 을 고를 수 없고, 이 값은 비교용이다.';
+    } else if (intensity <= 0){
+      verdict.className = 'verdict bad';
+      verdict.innerHTML = '<b>Indirect Lighting Intensity 가 0.</b> 튕긴 빛이 모두 0 이라 천장·그늘 바닥은 직접광이 없는 한 검다. 세기를 올리면 튕김 수에 따라 밝아진다.';
+    } else if (bounces === 1){
+      verdict.className = 'verdict';
+      verdict.innerHTML = '<b>한 번 튕긴 빛만.</b> 천장 ' + b.ceil.toFixed(2) + ', 그늘 바닥 ' + b.shade.toFixed(2) +
+        ' — 여기서 2·3 으로 올리면 더 밝아지지만 늘어나는 폭은 줄어든다.';
+    } else {
+      verdict.className = 'verdict ok';
+      verdict.innerHTML = '<b>튕김 ' + bounces + '회.</b> 천장 ' + b.ceil.toFixed(2) +
+        ' — 1회만 했을 때의 ' + Math.round(ratio) + '% 수준이다. 엔진 주석대로 뒤쪽 튕김은 눈에 띄는 효과가 훨씬 작다.';
+    }
+  }
+
+  function waypoints(p, g){
+    var W  = { x: g.rx0, y: g.wy0 + (g.wy1 - g.wy0) * (0.15 + 0.7 * p.r[0]) };
+    var F1 = { x: g.fx0 + (g.fx1 - g.fx0) * (0.08 + 0.84 * p.r[1]), y: g.ry1 - 2 };
+    var up1 = p.r[2] < 0.6;
+    var C1 = up1
+      ? { x: g.rx0 + g.roomW * (0.15 + 0.7 * p.r[3]), y: g.ry0 + 2 }
+      : { x: g.rx1 - 2, y: g.ry0 + g.roomH * (0.18 + 0.6 * p.r[3]) };
+    var F2 = { x: g.fx0 + (g.fx1 - g.fx0) * (0.08 + 0.84 * p.r[4]), y: g.ry1 - 2 };
+    var C2 = !up1
+      ? { x: g.rx0 + g.roomW * (0.15 + 0.7 * p.r[5]), y: g.ry0 + 2 }
+      : { x: g.rx1 - 2, y: g.ry0 + g.roomH * (0.18 + 0.6 * p.r[5]) };
+    var F3 = { x: g.rx0 + g.roomW * (0.10 + 0.8 * p.r[6]), y: g.ry1 - 2 };
+    return [W, F1, C1, F2, C2, F3];
+  }
+
+  var v = Viz.view('cvGi', function(w){ return w < 520 ? 300 : 260; }, function(v){
+    var ctx = v.ctx, w = v.w, h = v.h, c = v.c;
+    if (!(w > 0) || !(h > 0)) return;
+
+    var b = calc();
+    var narrow = w < 520;
+    var rx0 = 14, rx1 = w - 14;
+    var ry0 = narrow ? 34 : 30, ry1 = h - (narrow ? 26 : 24);
+    var roomW = rx1 - rx0, roomH = ry1 - ry0;
+    if (!(roomW > 20) || !(roomH > 30)) return;
+
+    var winH = Math.max(20, Math.min(44, roomH * 0.22));
+    var wy0 = ry0 + roomH * 0.13, wy1 = wy0 + winH;
+    var fx0 = rx0 + 6, fx1 = rx0 + roomW * 0.42;
+    var g = { rx0: rx0, rx1: rx1, ry0: ry0, ry1: ry1, roomW: roomW, roomH: roomH,
+              wy0: wy0, wy1: wy1, fx0: fx0, fx1: fx1 };
+
+    function fillAlpha(val){
+      if (!(val > 0.001)) return 0;
+      var a = 0.08 + val * 0.7;
+      return a > 0.85 ? 0.85 : a;
+    }
+    function band(x, y, bw, bh, val, tone){
+      if (!(bw > 0) || !(bh > 0)) return;
+      ctx.globalAlpha = Math.max(0.015, fillAlpha(val));
+      ctx.fillStyle = tone;
+      ctx.fillRect(x, y, bw, bh);
+      ctx.globalAlpha = 1;
+    }
+
+    // 햇빛 줄기
+    ctx.globalAlpha = 0.16;
+    ctx.fillStyle = c.warn;
+    ctx.beginPath();
+    ctx.moveTo(rx0, wy0);
+    ctx.lineTo(rx0, wy1);
+    ctx.lineTo(fx1, ry1);
+    ctx.lineTo(fx0, ry1);
+    ctx.closePath();
+    ctx.fill();
+    ctx.globalAlpha = 1;
+
+    // 영역 네 곳
+    var BT = 22, WT = 16;
+    band(rx0, ry0, roomW, BT, b.ceil, c.accent);
+    band(fx0, ry1 - BT, fx1 - fx0, BT, b.sun, c.warn);
+    band(fx1, ry1 - BT, rx1 - fx1, BT, b.shade, c.accent);
+    band(rx0, wy1, WT, ry1 - wy1 - BT, b.wall, c.accent);
+    band(rx1 - WT, ry0 + BT, WT, roomH - 2 * BT, b.wall, c.accent);
+
+    // 빛 알갱이 — 튕김 수만큼만
+    if (bounces >= 1){
+      var segs = 1 + bounces;
+      for (var i = 0; i < N; i++){
+        var p = parts[i];
+        var pts = waypoints(p, g);
+        var cycle = segs + 1.0;
+        var ph = (v.t * 1.15 + p.off) % cycle;
+        var si = Math.floor(ph);
+        if (si >= segs) continue;
+        var fr = ph - si;
+        var A = pts[si], B = pts[si + 1];
+        var x = A.x + (B.x - A.x) * fr;
+        var y = A.y + (B.y - A.y) * fr;
+        var alpha = si === 0 ? 0.9 : 0.8 * Math.pow(0.7, si - 1);
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = si === 0 ? c.warn : c.accent;
+        ctx.beginPath();
+        ctx.arc(x, y, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    // 방 벽 — 창문 자리를 비워 두고 왼쪽 벽을 두 토막으로
+    ctx.strokeStyle = c.text; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(rx0, ry0); ctx.lineTo(rx0, wy0); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(rx0, wy1); ctx.lineTo(rx0, ry1); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(rx1, ry0); ctx.lineTo(rx1, ry1); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(rx0, ry0); ctx.lineTo(rx1, ry0); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(rx0, ry1); ctx.lineTo(rx1, ry1); ctx.stroke();
+    // 창틀
+    ctx.strokeStyle = c.warn; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(rx0 - 3, wy0); ctx.lineTo(rx0 + 3, wy0); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(rx0 - 3, wy1); ctx.lineTo(rx0 + 3, wy1); ctx.stroke();
+
+    // 숫자·라벨
+    var fs = 9;
+    Viz.text(ctx, '천장 ' + b.ceil.toFixed(2), rx0 + roomW / 2, ry0 + 12, c.text, fs, 'center');
+    Viz.text(ctx, '바닥 햇빛 ' + b.sun.toFixed(2), (fx0 + fx1) / 2, ry1 - 10, c.text, fs, 'center');
+    Viz.text(ctx, '바닥 그늘 ' + b.shade.toFixed(2), (fx1 + rx1) / 2, ry1 - 10, c.text, fs, 'center');
+    Viz.text(ctx, '벽 ' + b.wall.toFixed(2), rx1 - WT - 4, ry0 + roomH * 0.5, c.text, fs, 'right');
+    Viz.text(ctx, '창', rx0 + 7, wy0 - 7, c.dim, fs, 'left');
+    if (!narrow){
+      Viz.text(ctx, '직접광', (rx0 + fx1) / 2 - 8, ry1 - BT - 14, c.warn, fs, 'center');
+    }
+  });
+  if (!v) return;
+
+  if (reduce) v.t = 1.6;
+  var loop = Viz.animate(v, null, { paused: reduce });
+
+  function syncBtn(){
+    var on = !!(loop && loop.playing());
+    btnPlay.textContent = on ? '일시정지' : '재생';
+    btnPlay.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+
+  sB.addEventListener('input', function(){ bounces = +sB.value; update(); v.render(); });
+  sI.addEventListener('input', function(){ intensity = +sI.value; update(); v.render(); });
+  btnPlay.addEventListener('click', function(){
+    if (!loop) return;
+    if (loop.playing()) loop.pause(); else loop.play();
+    syncBtn();
+  });
+  btnReset.addEventListener('click', function(){
+    bounces = 3; intensity = 1;
+    sB.value = '3'; sI.value = '1';
+    v.t = 0; update(); v.render();
+  });
+
+  update(); v.render(); syncBtn();
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initGiBounce);
+else initGiBounce();
+</script>
+
+<script>
+/* 시뮬레이션 2 — 움직이는 공과 구운 빛.
+   복도 2000 cm, 왼쪽 절반 밝음·오른쪽 절반 그림자. 경계는 x=1000 cm.
+   VLM 은 셀 폭만큼 경계가 번지고(brightAt), ILC 는 샘플 사이를 보간해 값 하나를 쓴다.
+   셀 수·메모리 배수는 (2000/셀)^3, (200/셀)^3 로 계산한 예시값이다. */
+function initGiVlm(){
+  if (!window.Viz) return;
+  var btnPlay = document.getElementById('vlPlay');
+  var btnReset = document.getElementById('vlReset');
+  var sCell = document.getElementById('vlCell'), sCellOut = document.getElementById('vlCellOut');
+  var sBall = document.getElementById('vlBall'), sBallOut = document.getElementById('vlBallOut');
+  var out = document.getElementById('vlOut');
+  var verdict = document.getElementById('vlVerdict');
+  if (!btnPlay || !btnReset || !sCell || !sCellOut || !sBall || !sBallOut || !out || !verdict) return;
+
+  var LEN = 2000, BRIGHT = 1.0, DARK = 0.12, BAKE = 200;
+  var cell = 200, ballD = 200;
+  var reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+  function clamp01(t){ return t < 0 ? 0 : (t > 1 ? 1 : t); }
+  // 경계 x=1000 cm 에서 cell 폭만큼 번지는 모형
+  function brightAt(x, cellCm){
+    var t = clamp01(0.5 + (LEN / 2 - x) / cellCm);
+    return DARK + (BRIGHT - DARK) * t;
+  }
+  function bakeAt(x){ return brightAt(x, BAKE); }
+
+  var SAMPLES = [0, 400, 800, 1200, 1600, 2000];
+  function ilcAt(x){
+    var sp = 400;
+    var s0 = Math.floor(x / sp) * sp;
+    if (s0 > LEN - sp) s0 = LEN - sp;
+    var s1 = s0 + sp;
+    var f = clamp01((x - s0) / sp);
+    return bakeAt(s0) * (1 - f) + bakeAt(s1) * f;
+  }
+
+  function group(n){ return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ','); }
+  function cellHtml(k, v, tone){
+    return '<div class="cell"><span class="k">' + k + '</span>' +
+           '<span class="v" style="color:var(--' + tone + ')">' + v + '</span></div>';
+  }
+
+  function ballX(t){
+    var u = (t * 0.22) % 1;
+    var tri = 1 - Math.abs(2 * u - 1);
+    return 300 + 1400 * tri;
+  }
+  var v;   // draw 와 update 가 함께 쓴다
+
+  function bandAvgs(xcm, rcm){
+    var left = 0, right = 0;
+    for (var i = 0; i < 10; i++){
+      var cx = xcm - rcm + 2 * rcm * (i + 0.5) / 10;
+      var b = brightAt(cx, cell);
+      if (i < 5) left += b; else right += b;
+    }
+    return { left: left / 5, right: right / 5 };
+  }
+
+  function update(){
+    var bx = ballX(v.t);
+    var ilc = ilcAt(bx);
+    var av = bandAvgs(bx, ballD / 2);
+    var cellCnt = Math.round(Math.pow(LEN / cell, 3));
+    var mem = Math.pow(BAKE / cell, 3);
+    var memTxt = mem >= 1 ? ('×' + mem.toFixed(mem >= 10 ? 0 : 2)) : ('×' + mem.toFixed(3));
+
+    sCellOut.textContent = cell + ' cm';
+    sBallOut.textContent = ballD + ' cm';
+
+    out.innerHTML =
+      cellHtml('셀 크기', cell + ' cm', 'text') +
+      cellHtml('예시 공간(2000×2000×2000 cm)의 셀 수', group(cellCnt) + ' 개', 'text') +
+      cellHtml('기본 200 대비 메모리 배수', memTxt, mem > 1 ? 'warn' : (mem < 1 ? 'accent' : 'text-dim')) +
+      cellHtml('ILC 공 밝기', ilc.toFixed(2), 'text') +
+      cellHtml('VLM 공 왼쪽 / 오른쪽', av.left.toFixed(2) + ' / ' + av.right.toFixed(2), 'text');
+
+    if (ballD >= 500){
+      verdict.className = 'verdict bad';
+      verdict.innerHTML = '공 지름 <b>' + ballD + ' cm</b> — 바닥·건물처럼 큰 물체다. ILC 는 값 하나를 쓰므로 공 전체가 한 색이 되고, 클수록 어긋남이 커진다. 공식 문서도 ILC 가 큰 메시에 잘 맞지 않는다고 적는다.';
+    } else if (cell >= 800){
+      verdict.className = 'verdict bad';
+      verdict.innerHTML = '셀 <b>' + cell + ' cm</b> — 경계가 복도 절반까지 번진다. 공 왼쪽과 오른쪽의 차이가 줄어 그림자 경계가 흐려진다. 셀을 줄이면 날카로워지지만 메모리가 는다.';
+    } else if (cell <= 100){
+      verdict.className = 'verdict ok';
+      verdict.innerHTML = '셀 <b>' + cell + ' cm</b> — 경계가 좁게 유지된다. 대신 셀 수가 ' + group(cellCnt) + ' 개, 기본 200 대비 메모리 <b>' + memTxt + '</b> 다(엔진 주석: 셀 크기를 절반으로 하면 최대 8배).';
+    } else {
+      verdict.className = 'verdict';
+      verdict.innerHTML = '기본값 <b>200 cm</b>. 경계는 한 셀 폭만큼 번지고, ILC 공은 경계 위에서도 한 색이다. 셀 크기와 공 지름을 바꿔 두 줄의 차이를 비교하라.';
+    }
+  }
+
+  v = Viz.view('cvVl', function(w){ return w < 520 ? 400 : 340; }, function(v){
+    var ctx = v.ctx, w = v.w, h = v.h, c = v.c;
+    if (!(w > 0) || !(h > 0)) return;
+
+    var narrow = w < 520;
+    var pad = 10;
+    var x0 = pad, x1 = w - pad;
+    var gap = 12;
+    var blockH = (h - 4 - 16 - gap) / 2;
+    if (!(blockH > 40)) return;
+    var b1y = 4, b2y = 4 + blockH + gap;
+    var corridorX0 = x0 + 2, corridorX1 = x1 - 2;
+    var corridorW = corridorX1 - corridorX0;
+    var bxcm = ballX(v.t);
+    var rcm = ballD / 2;
+    var rpx = rcm / LEN * corridorW;
+
+    function cmToPx(xcm){ return corridorX0 + (xcm / LEN) * corridorW; }
+
+    function drawScene(top, floorY, title, isILC){
+      var scenTop = top + 18;
+      var scenH = floorY - scenTop;
+      var mid = cmToPx(LEN / 2);
+
+      Viz.text(ctx, title, x0 + 2, top + 9, c.text, narrow ? 9.5 : 10.5);
+
+      // 구역 — 왼쪽 밝음
+      ctx.globalAlpha = 0.16;
+      ctx.fillStyle = c.accent;
+      ctx.fillRect(corridorX0, scenTop, mid - corridorX0, scenH);
+      ctx.globalAlpha = 0.07;
+      ctx.fillStyle = c.text;
+      ctx.fillRect(mid, scenTop, corridorX1 - mid, scenH);
+      ctx.globalAlpha = 1;
+
+      // VLM 격자
+      if (!isILC){
+        var lines = Math.min(16, Math.floor(LEN / cell));
+        for (var gi = 0; gi <= lines; gi++){
+          var gx = cmToPx(gi * cell);
+          ctx.strokeStyle = c.line; ctx.lineWidth = 1; ctx.globalAlpha = 0.5;
+          ctx.beginPath(); ctx.moveTo(gx, scenTop); ctx.lineTo(gx, floorY); ctx.stroke();
+          ctx.globalAlpha = 1;
+        }
+        if (LEN / cell > 16){
+          Viz.text(ctx, '…', corridorX1 - 2, scenTop + 8, c.dim, 9, 'right');
+        }
+      } else {
+        // ILC 샘플 점
+        for (var si = 0; si < SAMPLES.length; si++){
+          var sx = cmToPx(SAMPLES[si]);
+          var sb = bakeAt(SAMPLES[si]);
+          ctx.globalAlpha = Math.max(0.25, sb);
+          ctx.fillStyle = c.accent;
+          ctx.beginPath();
+          ctx.arc(sx, floorY - 10, 2.6, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.globalAlpha = 1;
+          if (!narrow && si === 0){
+            Viz.text(ctx, '샘플', sx + 5, floorY - 10, c.dim, 9, 'left');
+          }
+        }
+      }
+
+      // 공
+      var bxp = cmToPx(bxcm);
+      var r = Math.min(rpx, scenH * 0.5 - 2);
+      if (!(r > 3)) r = 3;
+      var bcy = floorY - r - 2;
+
+      if (isILC){
+        var ilc = ilcAt(bxcm);
+        ctx.globalAlpha = Math.max(0.15, ilc);
+        ctx.fillStyle = c.accent;
+        ctx.beginPath(); ctx.arc(bxp, bcy, r, 0, Math.PI * 2); ctx.fill();
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = c.accent; ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.arc(bxp, bcy, r, 0, Math.PI * 2); ctx.stroke();
+      } else {
+        var NB = 10;
+        for (var bi = 0; bi < NB; bi++){
+          var c0 = bxcm - rcm + 2 * rcm * bi / NB;
+          var c1 = bxcm - rcm + 2 * rcm * (bi + 1) / NB;
+          var bv = brightAt((c0 + c1) / 2, cell);
+          var px0 = cmToPx(c0), px1 = cmToPx(c1);
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(px0, bcy - r - 1, Math.max(0.5, px1 - px0), 2 * r + 2);
+          ctx.clip();
+          ctx.globalAlpha = Math.max(0.15, bv);
+          ctx.fillStyle = c.accent;
+          ctx.beginPath(); ctx.arc(bxp, bcy, r, 0, Math.PI * 2); ctx.fill();
+          ctx.restore();
+          ctx.globalAlpha = 1;
+        }
+        ctx.strokeStyle = c.accent; ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.arc(bxp, bcy, r, 0, Math.PI * 2); ctx.stroke();
+      }
+      Viz.text(ctx, '밝은 구역', corridorX0 + 5, scenTop + 9, c.accent, 9);
+      Viz.text(ctx, '그늘 구역', corridorX1 - 4, scenTop + 9, c.dim, 9, 'right');
+
+      // 바닥·경계
+      ctx.strokeStyle = c.text; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.moveTo(corridorX0, floorY); ctx.lineTo(corridorX1, floorY); ctx.stroke();
+      ctx.setLineDash([4, 3]);
+      ctx.strokeStyle = c.warn; ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.moveTo(mid, scenTop); ctx.lineTo(mid, floorY); ctx.stroke();
+      ctx.setLineDash([]);
+
+      // 숫자
+      if (isILC){
+        Viz.text(ctx, 'ILC ' + ilcAt(bxcm).toFixed(2), corridorX1, top + 9, c.accent, 9, 'right');
+      } else {
+        var av = bandAvgs(bxcm, rcm);
+        Viz.text(ctx, 'VLM ' + av.left.toFixed(2) + ' / ' + av.right.toFixed(2),
+                 corridorX1, top + 9, c.accent, 9, 'right');
+      }
+      return floorY;
+    }
+
+    var floor1 = b1y + blockH - 4;
+    var floor2 = b2y + blockH - 4;
+    drawScene(b1y, floor1, narrow ? 'ILC — 공 하나에 값 하나' : 'Indirect Lighting Cache — 물체 하나에 값 하나', true);
+    drawScene(b2y, floor2, narrow ? 'VLM — 픽셀마다 보간' : 'Volumetric Lightmap — 픽셀마다 보간', false);
+
+    Viz.text(ctx, '공은 두 줄에서 같은 위치 · 밝기는 직접광 1.0 기준 예시', w / 2, h - 7, c.dim, 9, 'center');
+  });
+  if (!v) return;
+
+  if (reduce) v.t = 1.0;
+  var loop = Viz.animate(v, null, { paused: reduce });
+
+  function syncBtn(){
+    var on = !!(loop && loop.playing());
+    btnPlay.textContent = on ? '일시정지' : '재생';
+    btnPlay.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+
+  sCell.addEventListener('input', function(){ cell = +sCell.value; update(); v.render(); });
+  sBall.addEventListener('input', function(){ ballD = +sBall.value; update(); v.render(); });
+  btnPlay.addEventListener('click', function(){
+    if (!loop) return;
+    if (loop.playing()) loop.pause(); else loop.play();
+    syncBtn();
+  });
+  btnReset.addEventListener('click', function(){
+    cell = 200; ballD = 200;
+    sCell.value = '200'; sBall.value = '200';
+    v.t = 0; update(); v.render();
+  });
+
+  update(); v.render(); syncBtn();
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initGiVlm);
+else initGiVlm();
+</script>
+
+<script>
+/* 시뮬레이션 3 — 해가 움직이면.
+   해 높이 h(도) → 하늘 밝기 sky = 0.05 + 0.95×max(0, sin h).
+   라이트맵 칸은 정오에 구운 값 0.45 고정, Sky Light 칸은 sky 그대로,
+   실시간 GI 칸은 sky×0.45 이고 입구에서 안쪽으로 갈수록 어두워진다. 계수는 예시값이다. */
+function initGiSun(){
+  if (!window.Viz) return;
+  var btnPlay = document.getElementById('smPlay');
+  var btnReset = document.getElementById('smReset');
+  var sSun = document.getElementById('smSun'), sSunOut = document.getElementById('smSunOut');
+  var sSpeed = document.getElementById('smSpeed'), sSpeedOut = document.getElementById('smSpeedOut');
+  var out = document.getElementById('smOut');
+  var verdict = document.getElementById('smVerdict');
+  if (!btnPlay || !btnReset || !sSun || !sSunOut || !sSpeed || !sSpeedOut || !out || !verdict) return;
+
+  var CYC = 16, NOON_CAVE = 0.45, DEEP = 0.45;
+  var speed = 1, offset = 0, sunH = 90, dragging = false, uiAcc = 0;
+  var v = null;
+
+  var reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+  function phaseFromHeight(h){
+    var s = h / 90;
+    if (s > 1) s = 1;
+    if (s < -1) s = -1;
+    var a = Math.asin(s);
+    return h >= 0 ? a / (2 * Math.PI) : 0.5 - a / (2 * Math.PI);
+  }
+  function model(h){
+    var day = Math.max(0, Math.sin(h * Math.PI / 180));
+    var sky = 0.05 + 0.95 * day;
+    return { sky: sky, p1: NOON_CAVE, p2: sky, p3: sky * DEEP };
+  }
+  function diffPct(a, b){ return Math.abs(a - b) / Math.max(0.05, b) * 100; }
+
+  function cellHtml(k, val, tone){
+    return '<div class="cell"><span class="k">' + k + '</span>' +
+           '<span class="v" style="color:var(--' + tone + ')">' + val + '</span></div>';
+  }
+
+  function update(){
+    var m = model(sunH);
+    var d1 = diffPct(m.p1, m.p3), d2 = diffPct(m.p2, m.p3);
+    var hTxt = Math.round(sunH) + '°' + (sunH < 0 ? ' (밤)' : '');
+
+    sSunOut.textContent = sunH < -3 ? '밤' : (Math.round(sunH) + '°');
+    sSpeedOut.textContent = speed.toFixed(1) + '×';
+
+    out.innerHTML =
+      cellHtml('해 높이', hTxt, sunH < 0 ? 'warn' : 'text') +
+      cellHtml('라이트맵 — 동굴 안', m.p1.toFixed(2) + ' (' + Math.round(d1) + '%)', d1 > 30 ? 'warn' : 'text') +
+      cellHtml('Sky Light — 동굴 안', m.p2.toFixed(2) + ' (' + Math.round(d2) + '%)', d2 > 30 ? 'warn' : 'text') +
+      cellHtml('실시간 GI — 동굴 안', m.p3.toFixed(2), 'accent');
+
+    if (sunH < -3){
+      verdict.className = 'verdict bad';
+      verdict.innerHTML = '<b>밤.</b> 칸 1 은 정오에 구운 간접광 0.45 를 그대로 들고 있고, 칸 2 의 동굴 안은 하늘만 남아 ' + m.p2.toFixed(2) + ' 다. 칸 3 만 어두워져 ' + m.p3.toFixed(2) + ' — 차이가 가장 크게 벌어진다.';
+    } else if (sunH < 15){
+      verdict.className = 'verdict bad';
+      verdict.innerHTML = '<b>해 질 녘.</b> 칸 1 은 정오 밝기 그대로(차이 ' + Math.round(d1) + '%), 칸 2 는 동굴 안까지 하늘빛이 들어와 바깥과 같다(차이 ' + Math.round(d2) + '%). 해와 하늘을 함께 따라가는 것은 칸 3 뿐이다.';
+    } else {
+      verdict.className = 'verdict ok';
+      verdict.innerHTML = '해가 높다. 칸 1 은 칸 3 과 비슷하지만, 해가 낮아지면 다시 굽기 전까지 칸 1 이 정오 값에 머문다. 재생해 두고 세 칸의 차이가 벌어지는 순간을 보라.';
+    }
+  }
+
+  var view = Viz.view('cvSm', function(w){ return w < 520 ? 300 : 260; }, function(v){
+    var ctx = v.ctx, w = v.w, h = v.h, c = v.c;
+    if (!(w > 0) || !(h > 0)) return;
+
+    var narrow = w < 520;
+    var pad = 10;
+    var gap = narrow ? 6 : 8;
+    var panelW = narrow ? (w - 2 * pad) : (w - 2 * pad - 2 * gap) / 3;
+    var panelH = narrow ? 86 : (h - 40);
+    if (!(panelW > 40) || !(panelH > 40)) return;
+
+    var m = model(sunH);
+    var day = Math.max(0, Math.sin(sunH * Math.PI / 180));
+    var warm = sunH >= 0 ? Math.max(0, 1 - sunH / 25) : 0;
+    var phase = phaseFromHeight(sunH);
+
+    var tight = !narrow && w < 700;
+    var TITLES = tight ? [
+      '라이트맵 (정오 구움)',
+      'Sky Light 만',
+      '실시간 GI'
+    ] : [
+      '라이트맵 (정오에 구움)',
+      'Sky Light 만 (SH 하나)',
+      '실시간 GI (Lumen 처럼)'
+    ];
+    var VALS = [m.p1, m.p2, m.p3];
+
+    for (var pi = 0; pi < 3; pi++){
+      var px = narrow ? pad : (pad + pi * (panelW + gap));
+      var py = narrow ? (6 + pi * (panelH + 6)) : 24;
+      var sy0 = py + 18;
+      var gy = py + panelH - 4;
+      if (!(gy - sy0 > 20)) continue;
+
+      var d = diffPct(VALS[pi], m.p3);
+      Viz.text(ctx, TITLES[pi], px + 2, py + 9, c.text, narrow ? 9 : 9.5);
+      Viz.text(ctx, '동굴 ' + VALS[pi].toFixed(2), px + panelW - 2, py + 9,
+               d > 30 ? c.warn : c.accent, 9, 'right');
+
+      // 하늘
+      var skyA = 0.10 + 0.45 * m.sky;
+      ctx.globalAlpha = skyA;
+      ctx.fillStyle = c.accent;
+      ctx.fillRect(px + 1, sy0, panelW - 2, gy - sy0);
+      ctx.globalAlpha = 1;
+      if (warm > 0.01 && m.sky > 0.05){
+        ctx.globalAlpha = 0.5 * m.sky * warm;
+        ctx.fillStyle = c.warn;
+        ctx.fillRect(px + 1, sy0, panelW - 2, gy - sy0);
+        ctx.globalAlpha = 1;
+      }
+
+      // 해 — 원호를 따라
+      if (sunH > -2){
+        var sx = px + panelW * (0.5 - 0.45 * Math.cos(2 * Math.PI * phase));
+        var hFrac = Math.max(0, Math.min(1, sunH / 90));
+        var sy = gy - 8 - hFrac * (gy - sy0) * 0.72;
+        ctx.globalAlpha = 0.85;
+        ctx.fillStyle = warm > 0.3 ? c.warn : c.accent;
+        ctx.beginPath(); ctx.arc(sx, sy, 5, 0, Math.PI * 2); ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+
+      // 땅·언덕
+      var hillH = (gy - sy0) * 0.62;
+      var peakX = px + panelW * 0.45;
+      ctx.beginPath();
+      ctx.moveTo(px + 1, gy);
+      ctx.lineTo(peakX, gy - hillH);
+      ctx.lineTo(px + panelW - 1, gy);
+      ctx.closePath();
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = c.sf2;
+      ctx.fill();
+      ctx.strokeStyle = c.line; ctx.lineWidth = 1; ctx.stroke();
+
+      // 동굴 안 — 입구는 오른쪽
+      var tx0 = px + panelW * 0.08, tx1 = px + panelW * 0.86;
+      var caveH = hillH * 0.50;
+      var span = tx1 - tx0;
+      var NS = 10;
+      if (span > 4){
+        for (var si = 0; si < NS; si++){
+          var u0 = si / NS, u1 = (si + 1) / NS;
+          var xa = tx0 + span * u0, xb = tx0 + span * u1;
+          var ya = gy - caveH * Math.sin(Math.PI * u0);
+          var yb = gy - caveH * Math.sin(Math.PI * u1);
+          // 동굴 안 밝기 값(0~1). 칸 3 은 입구(오른쪽)에서 안쪽(왼쪽)으로 갈수록 어둡다(예시 모형).
+          var val;
+          if (pi === 0) val = NOON_CAVE;
+          else if (pi === 1) val = m.sky;
+          else val = m.sky * (0.15 + 0.6 * (u0 + u1) / 2);
+          ctx.beginPath();
+          ctx.moveTo(xa, gy);
+          ctx.lineTo(xa, ya);
+          ctx.lineTo(xb, yb);
+          ctx.lineTo(xb, gy);
+          ctx.closePath();
+          ctx.globalAlpha = 1;
+          ctx.fillStyle = c.sf;
+          ctx.fill();
+          ctx.globalAlpha = Math.max(0, Math.min(0.9, 0.9 * val));
+          ctx.fillStyle = c.accent;
+          ctx.fill();
+          ctx.globalAlpha = 1;
+        }
+      }
+
+      // 바닥·직접광
+      ctx.strokeStyle = c.text; ctx.lineWidth = 1.3;
+      ctx.beginPath(); ctx.moveTo(px + 1, gy); ctx.lineTo(px + panelW - 1, gy); ctx.stroke();
+      ctx.globalAlpha = 0.04 + 0.55 * day;
+      ctx.fillStyle = c.warn;
+      ctx.fillRect(tx1, gy - 2.5, panelW - 1 - (tx1 - px) - 2, 2.5);
+      ctx.globalAlpha = 1;
+
+      // 입구 표시
+      var ax0 = px + panelW - 3, ax1 = tx1 + 3, ay = gy - 9;
+      Viz.arrow(ctx, ax0, ay, ax1, ay, c.dim, 1);
+      Viz.text(ctx, '입구', px + panelW - 3, ay - 9, c.dim, 9, 'right');
+
+      // 테두리
+      ctx.strokeStyle = c.line; ctx.lineWidth = 1;
+      ctx.strokeRect(px + 0.5, py + 0.5, panelW - 1, panelH - 1);
+    }
+
+    Viz.text(ctx, '해 높이 ' + Math.round(sunH) + '° · 하늘 밝기 ' + m.sky.toFixed(2) + ' (예시)',
+             w / 2, h - 6, c.dim, 9, 'center');
+  });
+  if (!view) return;
+  v = view;
+
+  if (reduce) view.t = 0;
+  function step(vv, t){
+    var p = (vv.t * speed - offset) / CYC + 0.25;
+    sunH = 90 * Math.sin(2 * Math.PI * p);
+    if (!dragging){
+      sSun.value = String(Math.round(Math.max(-20, Math.min(90, sunH))));
+    }
+    uiAcc += 1 / 60;
+    if (uiAcc >= 0.12){ uiAcc = 0; update(); }
+  }
+  var loop = Viz.animate(view, step, { paused: reduce });
+
+  function syncBtn(){
+    var on = !!(loop && loop.playing());
+    btnPlay.textContent = on ? '일시정지' : '재생';
+    btnPlay.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+
+  function setSpeed(){
+    var p = (view.t * speed - offset) / CYC + 0.25;
+    speed = +sSpeed.value;
+    offset = view.t * speed - (p - 0.25) * CYC;
+  }
+
+  sSun.addEventListener('input', function(){
+    sunH = +sSun.value;
+    var p = phaseFromHeight(sunH);
+    offset = view.t * speed - (p - 0.25) * CYC;
+    update(); view.render();
+  });
+  sSun.addEventListener('pointerdown', function(){ dragging = true; });
+  sSun.addEventListener('pointerup', function(){ dragging = false; });
+  sSun.addEventListener('pointercancel', function(){ dragging = false; });
+  sSun.addEventListener('blur', function(){ dragging = false; });
+  sSpeed.addEventListener('input', function(){ setSpeed(); update(); view.render(); });
+  btnPlay.addEventListener('click', function(){
+    if (loop.playing()) loop.pause(); else loop.play();
+    syncBtn();
+  });
+  btnReset.addEventListener('click', function(){
+    speed = 1; offset = 0; sunH = 90;
+    sSpeed.value = '1'; sSun.value = '90';
+    view.t = 0; update(); view.render();
+  });
+
+  update(); view.render(); syncBtn();
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initGiSun);
+else initGiSun();
+</script>
+
+</body>
+</html>
+

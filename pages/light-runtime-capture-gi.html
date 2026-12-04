@@ -1,0 +1,865 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>간접광 ② UE 5.8 런타임 캡처 디퓨즈 — 원리와 켜는 법</title>
+<meta name="note-title" content="간접광 ② UE 5.8 런타임 캡처 디퓨즈 — 원리와 켜는 법">
+<meta name="note-summary" content="UE 5.8 은 반사 캡처를 실행 중에 찍고(Runtime Reflection Capture), 그 큐브맵의 8×8 밉을 모바일 디퍼드의 디퓨즈 간접광으로 쓴다(r.Mobile.DiffuseFromCapture). 캡처가 덮은 곳은 Sky Light 대신 캡처 빛을 받는다. 원리 두 가지(흐린 밉, 캡처 겹침)와 켜는 법, 깨지는 장면을 본다. 언제 다시 찍는지는 ③ 편.">
+<meta name="note-tags" content="Lighting, GI, Reflection Capture, Runtime Capture, Mobile Deferred, Sky Light, Lumen, UE5.8">
+<meta name="note-order" content="5">
+<meta name="note-category" content="조명과 그림자">
+<link rel="stylesheet" href="../assets/style.css?v=440c6c87">
+<script src="../assets/viz.js?v=1f25acfe"></script>
+<style>
+.note{font-size:.85rem;color:var(--text-dim);margin:8px 0 18px;line-height:1.6}
+.tablewrap{overflow-x:auto;margin:0 0 16px}
+.tablewrap table{margin:0}
+.tablewrap table.wide{min-width:560px}
+.tablewrap th{white-space:nowrap}
+.stage canvas{touch-action:none}
+.num{font-family:ui-monospace,Consolas,monospace;font-size:.85rem}
+.guessbox{border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:var(--radius);padding:10px 14px;margin:0 0 18px;background:var(--surface)}
+.guessbox p{margin:0 0 8px;font-size:.92rem}
+.guessbox p:last-child{margin-bottom:0}
+details.guess{border-top:1px solid var(--line);padding-top:6px;margin-top:6px;font-size:.9rem}
+details.guess summary{cursor:pointer;color:var(--accent);font-weight:600}
+details.guess p{margin:8px 0 0;color:var(--text-dim);font-size:.88rem}
+.warn{color:var(--warn);font-weight:600}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<p><a class="back" href="../index.html">&larr; 목차</a></p>
+
+<header class="site-head">
+<h1>간접광 ② UE 5.8 런타임 캡처 디퓨즈 — 원리와 켜는 법</h1>
+<p>UE 5.8 은 반사 캡처를 실행 중에 찍고(Runtime Reflection Capture), 그 큐브맵의 8×8 밉을 모바일 디퍼드의 디퓨즈 간접광으로 쓴다(r.Mobile.DiffuseFromCapture). 캡처가 덮은 곳은 Sky Light 대신 캡처 빛을 받는다. 원리 두 가지(흐린 밉, 캡처 겹침)와 켜는 법, 깨지는 장면을 본다. 언제 다시 찍는지는 ③ 편.</p>
+</header>
+
+<p class="note">간접광 시리즈: ① <a href="light-gi-history.html">간접광 기술의 계보 — 라이트맵에서 Lumen 까지</a> · ② <b>UE 5.8 런타임 캡처 디퓨즈 — 원리와 켜는 법</b> · ③ <a href="light-runtime-capture-update.html">런타임 캡처는 언제 찍나</a></p>
+
+<article>
+
+<h2>1. 장면부터 — 해가 진 마을, 집 안만 밝다</h2>
+
+<p>모바일 게임의 마을이다. 해가 지고 거리는 어둑해졌는데, 집 안이 <b>한낮처럼 밝다.</b> 방 안에 들어가 봐도 창밖은 어두운데 벽과 바닥이 환하다. 원인은 <b>Sky Light</b> — 하늘 전체를 찍은 큐브맵을 SH(방향별 밝기를 숫자 몇 개로 줄인 것)로 바꿔, 픽셀이 <b>노멀 방향만 보고</b> 읽는 빛이다. 위치는 모른다. 그래서 가림 처리가 없으면 지붕 아래 방 안도 바깥과 같은 하늘빛을 받는다.</p>
+
+<p>해결책 후보 셋을 하나씩 지워 보자.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>후보</th><th>결과</th></tr></thead>
+<tbody>
+<tr><td><b>라이트맵을 굽는다</b></td><td>굽는 순간의 빛이 데이터에 박힌다. 해가 진 뒤에도 정오의 밝기가 방에 남는다. 시간이 흐르는 게임에는 맞지 않는다.</td></tr>
+<tr><td><b>Lumen</b></td><td>데스크톱 렌더러에서만 돈다. 모바일 렌더러(ES3.1)에서는 켜지지 않는다 — 왜 그런지는 <a href="light-gi-history.html">① 편</a>에서 봤다.</td></tr>
+<tr><td><b>런타임 반사 캡처</b></td><td>방마다 반사 캡처를 하나씩 놓고, 실행 중에 그 자리에서 장면을 찍는다. 그 큐브맵의 <b>흐린 밉</b>을 방 안 픽셀의 간접광으로 읽는다.</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>UE 5.8 의 답은 셋째다. 이 페이지는 그 캡처를 <b>어떻게 찍고 어떻게 읽는지</b>, 그리고 <b>어떻게 켜는지</b>를 본다. 캡처를 언제 다시 찍을지는 <a href="light-runtime-capture-update.html">③ 편</a>이다.</p>
+
+<h2>2. 한 줄 요약과 이름</h2>
+
+<p>한 줄로: <b>한 점에서 여섯 방향을 찍은 큐브맵을 아주 작게 흐린 뒤, 픽셀의 노멀 방향으로 읽어 그 점에 도착하는 빛의 양으로 쓴다.</b> 캡처가 덮은 곳에서는 Sky Light 대신 이 캡처 빛이 쓰인다.</p>
+
+<div class="tablewrap">
+<table class="wide">
+<thead><tr><th>엔진 이름</th><th>무엇</th><th>기본값</th></tr></thead>
+<tbody>
+<tr><td><code>bRuntimeCapture</code></td><td>캡처 컴포넌트의 <b>Runtime Capture</b> 체크박스. 실행 중에 찍는 캡처로 등록한다</td><td>false (꺼짐)</td></tr>
+<tr><td><code>r.ReflectionCapture.Runtime</code></td><td>장면이 어떤 캡처를 쓸지 정하는 전역 스위치. 0 = 구운 캡처만, 1 = 런타임 캡처만</td><td>0</td></tr>
+<tr><td><code>r.Mobile.DiffuseFromCapture</code></td><td>모바일 디퍼드의 디퓨즈 조명을 반사 캡처에서 가져온다. 캡처가 있는 곳에서 하늘 조명을 대신한다</td><td>false (꺼짐)</td></tr>
+<tr><td><code>r.Mobile.ShadingPath</code></td><td>모바일 셰이딩 경로. 1 = 디퍼드</td><td>1 (디퍼드)</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>어디서 도나.</b> 모바일 디퍼드 렌더러의 반사·스카이 패스다. 모바일 포워드나 데스크톱 렌더러에서는 이 경로가 돌지 않는다 — Forward 와 Deferred 의 차이는 <a href="rbase-forward-deferred.html">렌더링 기초 ② 편</a>, 플랫폼별 기능 등급은 <a href="rbase-platforms.html">렌더링 기초 ④ 편</a>, 모바일 GPU 의 타일 기반 그리기는 <a href="rbase-mobile-gpu.html">렌더링 기초 ③ 편</a>에 있다.</p>
+
+<p>이름이 길어서 이 페이지에서는 앞으로 이렇게 부른다. 캡처 컴포넌트의 항목은 <code>ReflectionCaptureComponent.h</code>, 장면 등록 조건은 <code>ReflectionCaptureComponent.cpp</code> 의 <code>CreateRenderState_Concurrent()</code>, 캡처 정렬(반경 오름차순)은 <code>ScenePrivate.h</code> 의 <code>FReflectionCaptureSortKey</code> 에서 확인했다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>이 페이지의 말</th><th>엔진의 이름</th></tr></thead>
+<tbody>
+<tr><td>런타임 캡처</td><td>Runtime Reflection Capture — <code>bRuntimeCapture</code> 가 켜진 반사 캡처 컴포넌트</td></tr>
+<tr><td>캡처 디퓨즈</td><td><code>r.Mobile.DiffuseFromCapture</code> 가 만드는 디퓨즈 간접광</td></tr>
+<tr><td>구운 캡처</td><td>에디터에서 미리 찍어 패키지에 들어가는 반사 캡처</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>3. 원리 ① — 큐브맵을 흐리면 디퓨즈가 된다</h2>
+
+<p>반사 캡처는 <b>한 점에서 위·아래·앞·뒤·좌·우 6방향을 찍은 사진 6장</b>, 곧 큐브맵이다. 기본 해상도는 <code>r.ReflectionCaptureResolution</code> = 128 이고, 면 하나가 128×128 이다.</p>
+
+<p><b>밉(mip)</b> 은 같은 그림을 해상도 절반씩 줄여 만든 사본들이다. 128 이면 128·64·32·16·8·4·2·1 의 8단이 생기고, 가장 작은 1×1 밉의 번호가 7 이다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>밉 번호</th><th>면 해상도</th><th>쓰임</th></tr></thead>
+<tbody>
+<tr><td>0~3</td><td>128×128 ~ 16×16</td><td>스페큘러 반사 — 매끈하면 큰 밉, 거칠수록 작은 밉을 읽는다(정확한 밉은 거칠기 계산 <code>ComputeReflectionCaptureMipFromRoughness()</code> 가 정한다)</td></tr>
+<tr><td><b>4</b></td><td><b>8×8</b></td><td><b>디퓨즈 간접광.</b> 가장 작은 밉(7)에서 3단 위</td></tr>
+<tr><td>5~7</td><td>4×4 ~ 1×1</td><td>디퓨즈 조도를 함께 계산해 넣는 작은 밉들(8×8 과 그 아래 전부)</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>스페큘러 반사는 <b>반사 방향</b>으로 한 점을 읽는다. 디퓨즈는 방향이 하나가 아니다 — 픽셀의 반구 전체에서 들어오는 빛의 평균이다. 그래서 <b>노멀 방향</b>으로 아주 흐린 밉을 읽는다. 흐린 밉의 한 칸은 이미 주변 여러 방향의 평균이라, 한 점을 읽어도 반구 평균에 가까운 값이 나온다.</p>
+
+<p>캡처의 마지막 면을 다 찍으면 엔진이 8×8 이하 밉에 <b>디퓨즈 조도(반구 평균)</b> 를 계산해 넣는다(<code>SceneCaptureRendering.cpp</code>). <code>r.SceneCapture.DiffuseIrradianceReference</code> 가 그 방식이다 — 기본 1 은 밉 전체를 적분하는 기준 방식이고, 0 은 32×32 밉에서 SH 를 만든 뒤 계산하는 방식이다.</p>
+
+<div class="guessbox">
+<p><b>먼저 예상해 보기.</b> 디퓨즈 간접광을 128×128 의 선명한 밉에서 노멀 방향 한 점만 읽으면? (A) 더 정확하다 &nbsp; (B) 노멀이 조금만 바뀌어도 밝기가 튄다</p>
+<details class="guess"><summary>정답 보기</summary>
+<p>(B). 디퓨즈는 반구 전체의 평균이다. 선명한 밉은 방향마다 값이 크게 다르므로 한 점만 읽으면 노멀이 조금 돌아도 창문이 들어왔다 나갔다 하며 밝기가 튄다. 그래서 여러 방향을 이미 평균해 둔 8×8 밉을 읽는다.</p>
+</details>
+</div>
+
+<h3>그림 1 — 캡처의 밉과, 그 밉을 읽는 공</h3>
+
+<p><b>무엇을 보고 있나.</b> 왼쪽은 캡처 하나를 펼친 큐브맵이다. 십자 모양으로 6면이 놓이고, 옆 4면 중 하나에 밝은 창문이 있다. 오른쪽 공은 그 캡처 위치에 놓인 물체로, 항상 8×8 밉(밉 4)을 자기 노멀 방향으로 읽어 칠해진다. 시간이 흐르면 창문이 해가 도는 것처럼 옆 4면을 따라 돈다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>그림의 요소</th><th>무엇인가</th></tr></thead>
+<tbody>
+<tr><td><b>십자로 놓인 6면</b></td><td>펼친 큐브맵. 가운데 줄 4면이 옆벽, 위가 하늘, 아래가 땅</td></tr>
+<tr><td><b>밝은 사각형</b></td><td>창문. 캡처 위치에서 본 밝은 방향 하나를 뜻한다</td></tr>
+<tr><td><b>면 안의 칸</b></td><td>그 밉의 한 픽셀. 칸 색은 그 영역의 평균 밝기다</td></tr>
+<tr><td><b>오른쪽 공</b></td><td>캡처 위치의 물체. 표면의 각 점이 자기 노멀 방향으로 8×8 밉을 읽은 밝기로 칠해진다</td></tr>
+<tr><td><b>주황 화살표</b></td><td>창문이 있는 방향(수평). 점선이면 창문이 공 뒤쪽이다. 그쪽을 향한 면이 밝고 반대쪽은 어둡다</td></tr>
+<tr><td><b>슬라이더</b></td><td>왼쪽 큐브맵을 몇 단 밉으로 그릴지. 공은 슬라이더와 무관하게 항상 밉 4 를 읽는다</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>무엇을 보면 되나.</b> 슬라이더를 0 에 두면 창문이 또렷한 사각형이다. 4 근처로 내리면 창문이 몇 칸짜리 흐린 덩어리가 되고, 7(1×1)까지 내리면 면 전체가 한 색이 된다 — 그 한 색이 바로 그 방향의 반구 평균이다. 공의 밝은 쪽은 슬라이더를 움직여도 그대로다. 디퓨즈는 언제나 흐린 밉을 읽기 때문이다. 창문이 돌면 공의 밝은 쪽이 따라 도는 것만 보인다.</p>
+
+<div class="panel">
+  <div class="ctl">
+    <button type="button" id="mipPlay" aria-pressed="true">일시정지</button>
+    <button type="button" id="mipReset">처음으로</button>
+  </div>
+  <div class="ctl">
+    <label for="mipSlider">밉 번호 (r.ReflectionCaptureResolution=128 기준) <span class="val" id="mipVal">0</span></label>
+    <input type="range" id="mipSlider" min="0" max="7" step="1" value="0">
+  </div>
+  <div class="stage" data-sim="capture-mips"><canvas id="cvMip" aria-label="왼쪽에는 펼친 큐브맵 6면이 십자로 놓이고 밝은 창문이 옆면을 따라 돈다. 오른쪽 공은 항상 8x8 밉을 노멀 방향으로 읽어 칠해지며 밝은 쪽이 창문을 따라 돈다. 슬라이더로 왼쪽 큐브맵의 밉을 내리면 창문이 흐려진다."></canvas></div>
+  <div class="readout" id="mipOut"></div>
+  <p class="verdict" id="mipVerdict"></p>
+</div>
+
+<p class="try"><b>해 볼 것.</b> 밉을 <b>0 → 4</b> 로 내리며 창문이 흐려지는 모양을 보라. 4 에서는 8×8 칸의 흐린 덩어리, 7 에서는 면 전체가 한 색이 된다. 이어서 창문이 도는 동안 <b>공의 밝은 쪽</b>이 창문 방향과 맞는지 확인하라. 슬라이더를 몇으로 두든 공은 같은 밝기로 돈다 — 디퓨즈가 읽는 밉이 고정이기 때문이다.</p>
+
+<p class="small">밝기·시간 계수와 칸 색 계산은 개념을 보이기 위한 예시값이다. 엔진 기본값은 본문 표를 본다. 창문의 회전은 해가 도는 상황을 흉내 낸 예시 움직임이다.</p>
+
+<h2>4. 원리 ② — 픽셀은 어느 캡처를 읽나: 겹침과 하늘</h2>
+
+<p>방 하나에 캡처 하나면 고민이 없다. 실제 장면에는 캡처가 여럿이고, <b>영향 범위가 겹친다.</b> 픽셀은 자기 영향 범위 안의 캡처들을 <b>반경이 작은 것부터</b> 차례로 읽는다.</p>
+
+<p>먼저 읽은 캡처가 자기 가중치만큼 몫을 가져가고, 남은 몫을 다음 캡처가 나눠 가진다. 마지막까지 남은 몫에만 <b>Sky Light 디퓨즈</b>가 쓰인다. 그래서 작은 캡처가 위에 보이고, 캡처가 덮은 곳에서는 하늘빛이 줄어든다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>단계</th><th>계산</th><th>의미</th></tr></thead>
+<tbody>
+<tr><td>① 작은 캡처 A</td><td>A 기여 = w<sub>A</sub></td><td>A 가 자기 몫을 가져간다</td></tr>
+<tr><td>② 큰 캡처 B</td><td>B 기여 = w<sub>B</sub> × (1 − w<sub>A</sub>)</td><td>남은 몫에서 B 가 자기 가중치만큼</td></tr>
+<tr><td>③ 하늘</td><td>하늘 = (1 − w<sub>A</sub>)(1 − w<sub>B</sub>)</td><td>아무도 가져가지 않은 마지막 몫</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>가중치는 거리로 정해진다.</b> Sphere 캡처는 중심에서 반경의 60% 까지는 1, 반경에서 0 으로 부드럽게 줄어드는 값(1 − smoothstep(0.6, 1, 거리/반경))이다(<code>ReflectionEnvironmentShared.ush</code>). 남은 몫이 0.001 밑이면 더 읽지 않고 멈춘다.</p>
+
+<h3>얇은 벽 문제 — 캡처는 벽을 모른다</h3>
+
+<p>캡처 하나가 벽 양쪽을 다 덮으면, 벽 바깥 면의 픽셀도 방 안 빛을 받는다. 셰이더는 픽셀이 영향 범위 안인지와 거리만 보고 가중치를 정한다 — 픽셀과 캡처 사이에 <b>벽이 있는지는 검사하지 않는다.</b></p>
+
+<p>셰이더(<code>ReflectionEnvironmentComposite.ush</code> 의 <code>CompositeReflectionCapturesAndSkylightTWS()</code>)는 이 빛 샘을 조금 줄이려고, 노멀이 캡처에서 <b>멀어지는 쪽</b>이면 거리를 최대 <b>50 유닛(0.5 m)</b> 늘려서 덜 받게 한다. 고정 상수이고 설정 항목이 없다. 0.5 m 는 얇은 벽 한 장 정도라, 벽이 두껍거나 반경이 크면 그만큼 남는다. 그 이상은 <b>캡처 배치</b>로 푼다 — 방 모양에 Box 캡처를 맞추거나 <code>InfluenceRadius</code> 를 줄인다.</p>
+
+<p>디퓨즈 결과에는 재질의 디퓨즈 색과 AO 가 곱해진다(<code>MobileLightingCommon.ush</code>). 남은 몫이 있을 때만 Sky Light 디퓨즈가 그 몫으로 쓰인다(<code>MobileDeferredShading.usf</code>). 캡처가 방의 빛을 알아내도, 벽 재질이 어두우면 벽은 어둡게 나온다.</p>
+
+<div class="guessbox">
+<p><b>먼저 예상해 보기.</b> 방 안 캡처 A 의 반경이 벽 너머까지 닿는다. 벽 바깥 면의 점은? (A) 벽이 막으니 A 빛을 안 받는다 &nbsp; (B) 반경 안이면 받는다 — 캡처는 벽을 모른다</p>
+<details class="guess"><summary>정답 보기</summary>
+<p>(B). 셰이더는 거리로만 가중치를 정하고, 픽셀과 캡처 사이의 벽은 검사하지 않는다. 반경 안이고 가중치가 남아 있으면 A 빛을 받는다. 노멀 보정이 0.5 m 만큼 줄여 주지만, 반경이 크면 그만큼 남아 빛 샘이 된다.</p>
+</details>
+</div>
+
+<h3>그림 2 — 겹친 두 캡처와 남은 하늘 몫</h3>
+
+<p><b>무엇을 보고 있나.</b> 위에서 내려다본 평면이다. 왼쪽 마당에는 하늘이 보이고, 오른쪽 방은 얇은 벽과 문 하나로 마당과 이어져 있다. 방 안에 작은 Sphere 캡처 A, 마당에 큰 Sphere 캡처 B 가 있고, 측정 점 P 가 마당 → 벽 바깥 → 문 → 방 안 순서로 움직인다. 오른쪽(좁은 화면은 아래) 막대 셋이 P 가 받는 몫을 보인다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>그림의 요소</th><th>무엇인가</th></tr></thead>
+<tbody>
+<tr><td><b>A (작은 점선 원)</b></td><td>방 안 캡처. 점선 원이 <code>InfluenceRadius</code>, 안쪽 옅은 점선 원이 반경의 60% — 여기까지 가중치 1</td></tr>
+<tr><td><b>B (큰 점선 원)</b></td><td>마당 캡처. 반경은 고정(예시 1000 유닛)</td></tr>
+<tr><td><b>P 와 화살표</b></td><td>측정 점과 그 표면의 노멀. 벽 바깥 구간에서는 벽에서 멀어지는 쪽(마당 쪽)을 가리킨다</td></tr>
+<tr><td><b>막대 A</b></td><td>A 가 가져간 몫(%). 초록</td></tr>
+<tr><td><b>막대 B</b></td><td>남은 몫에서 B 가 가져간 몫(%)</td></tr>
+<tr><td><b>막대 하늘</b></td><td>아무도 가져가지 않은 몫 = Sky Light 디퓨즈</td></tr>
+<tr><td><b>옅은 막대</b></td><td>노멀 보정을 뺀 값. 체크박스를 끄면 같은 자리에 겹쳐 보인다</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>무엇을 보면 되나.</b> P 가 마당에 있을 때는 B 가 몫을 크게 가져가고, 문을 지나 방 안으로 들어가면 A 가 거의 전부를 가져가 <b>하늘 몫이 0 에 가까워진다.</b> P 가 벽 바깥을 지날 때 A 막대를 보라 — 반경이 크면 A 가 20% 넘게 새어 나와 경고가 뜬다. 슬라이더로 반경을 줄이면 그 막대가 줄어든다.</p>
+
+<div class="panel">
+  <div class="ctl">
+    <button type="button" id="ovPlay" aria-pressed="true">일시정지</button>
+    <button type="button" id="ovReset">처음으로</button>
+  </div>
+  <div class="ctl">
+    <label for="ovRadius">InfluenceRadius (캡처 A, 유닛) <span class="val" id="ovRadiusOut">800</span></label>
+    <input type="range" id="ovRadius" min="200" max="1500" step="50" value="800">
+  </div>
+  <div class="ctl chk">
+    <label><input type="checkbox" id="ovNorm" checked> 노멀 보정 (셰이더 고정 50 유닛) 보기 — 끄면 보정 없는 값이 옅게 겹친다</label>
+  </div>
+  <div class="stage" data-sim="capture-overlap"><canvas id="cvOverlap" aria-label="위에서 본 마당과 방의 평면. 방 안 캡처 A와 마당 캡처 B의 영향 반경이 점선 원으로 겹쳐 있고, 측정 점 P가 마당에서 벽 바깥, 문, 방 안 순서로 움직인다. 오른쪽 막대 셋이 A, B, 하늘의 몫을 보여 주며 벽 바깥에서 A 몫이 20퍼센트를 넘으면 경고가 뜬다."></canvas></div>
+  <div class="readout" id="ovOut"></div>
+  <p class="verdict" id="ovVerdict"></p>
+</div>
+
+<p class="try"><b>해 볼 것.</b> <code>InfluenceRadius</code> 를 <b>1500</b> 으로 키우고 P 가 벽 바깥을 지날 때 막대를 보라 — A 몫이 커지고 경고가 뜬다. 이어서 <b>600</b> 정도까지 줄여 경고가 사라지는 값을 찾아라. P 가 문을 지나 방 안으로 들어갈 때 <b>하늘 몫이 0 으로</b> 떨어지는 것도 확인하라. 체크박스를 끄면 같은 자리에 보정 없는 값이 옅게 겹쳐, 벽 바깥에서 A 몫이 더 커지는 것이 보인다.</p>
+
+<p class="small">가중치·거리·반경은 개념을 보이기 위한 예시값이다. 실제 값은 캡처 모양과 배치에 따라 다르다. B 의 반경 1000 유닛과 장면 크기 3000×1800 유닛은 예시 장면의 값이다.</p>
+
+<h2>5. 켜는 법 — ini 두 줄, 체크박스 하나</h2>
+
+<p>순서는 셋이다. 프로젝트 설정 파일에 두 줄을 넣고, 캡처 컴포넌트마다 <b>Runtime Capture</b> 를 켜고, 모바일 디퍼드인지 확인한다.</p>
+
+<p><b>① 프로젝트 <code>DefaultEngine.ini</code> 의 <code>[SystemSettings]</code> 에 두 줄.</b> <code>r.ReflectionCapture.Runtime</code> 은 런타임 캡처를 장면에 등록하고, <code>r.Mobile.DiffuseFromCapture</code> 는 캡처의 흐린 밉을 디퓨즈로 쓰게 한다. <code>r.Mobile.DiffuseFromCapture</code> 는 <b>읽기 전용</b> 이다 — 셰이더 종류를 고르는 값이라 실행 중에 콘솔로 바꿀 수 없고, 시작할 때 ini 에서만 읽힌다.</p>
+
+<pre><code>[SystemSettings]
+r.ReflectionCapture.Runtime=1
+r.Mobile.DiffuseFromCapture=1
+</code></pre>
+
+<p><b>② 캡처 컴포넌트마다 <code>Runtime Capture</code> 체크.</b> 디테일 패널의 RuntimeCapture 분류에 있는 <code>bRuntimeCapture</code> 다. 기본은 꺼짐이라, 이 체크 없이는 캡처가 장면에 등록되지 않는다. ②를 빠뜨리면 ①을 켠 순간 <b>반사가 전부 사라진다</b> — 런타임 캡처는 등록되고 구운 캡처는 무시되기 때문이다(6절).</p>
+
+<p><b>③ 모바일 디퍼드인지 확인.</b> <code>r.Mobile.ShadingPath=1</code> 이 디퍼드이고 UE 5.8 의 기본이다(읽기 전용). 캡처 디퓨즈 셰이더는 모바일 플랫폼 + 모바일 디퍼드에서만 컴파일된다(<code>MobileDeferredShadingPass.cpp</code>).</p>
+
+<p>구운 캡처 데이터를 쿠킹 패키지에서 빼고 싶으면 <code>r.ReflectionCapture.CookBakedCaptures=0</code> 을 쓴다. 이것도 읽기 전용이다. 다만 구운 것과 런타임 것을 A/B 로 비교하는 중이라면 그대로 두는 편이 낫다 — 0 으로 하면 비교용 구운 캡처가 패키지에서 사라진다.</p>
+
+<h3>캡처 컴포넌트의 런타임 전용 항목</h3>
+
+<div class="tablewrap">
+<table class="wide">
+<thead><tr><th>항목</th><th>기본값</th><th>하는 일</th></tr></thead>
+<tbody>
+<tr><td><code>PostProcessMaterial</code></td><td>—</td><td>캡처를 찍을 때 끼우는 포스트 프로세스 재질. Blendable Location 이 <b>Scene Color Before Bloom</b> 이어야 한다</td></tr>
+<tr><td><code>MaxViewDistance</code></td><td>0</td><td>0 이면 끔. 0 보다 크면 그 거리까지만 그린다 — 복도·방에서 멀리 있는 물체를 빼서 캡처를 가볍게</td></tr>
+<tr><td><code>bFiniteFarPlane</code></td><td>false</td><td><code>MaxViewDistance</code> 가 0 보다 클 때만 뜻이 있다. 반투명 하늘 같은 먼 형상을 빼서 하늘 픽셀을 덮어쓰지 않게 한다</td></tr>
+<tr><td><code>RuntimeSkylightScale</code></td><td>(0.1, 0.1, 0.1)</td><td>하늘이 안 보이는 곳에 새어 들게 할 하늘빛 양. 캡처가 완전히 검은 곳이 되지 않게 조금 넣는다</td></tr>
+<tr><td><code>Brightness</code></td><td>—</td><td>캡처 전체에 곱하는 밝기 값</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>캡처에 무엇을 그릴지 정하는 CVar</h3>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>CVar</th><th>기본값</th><th>뜻</th></tr></thead>
+<tbody>
+<tr><td><code>r.ReflectionCapture.Runtime.SkyLightPixels</code></td><td>1</td><td>캡처의 빈 하늘 픽셀에 Sky Light 큐브맵을 그린다. 하늘이 보이는 곳에서 기존 Sky Light 와 비슷한 빛이 나게 하려는 것</td></tr>
+<tr><td><code>r.ReflectionCapture.Runtime.Foliage</code></td><td>0</td><td>폴리지를 캡처에 그릴지. 0 이면 숲 속 캡처에 나무가 빠진다</td></tr>
+<tr><td><code>r.ReflectionCapture.Runtime.DFShadows</code></td><td>0</td><td>디스턴스 필드 그림자를 캡처에 그릴지</td></tr>
+<tr><td><code>r.ReflectionCapture.Runtime.Translucency</code></td><td>0</td><td>반투명을 캡처에 그릴지. 켜면 반투명 하늘이 하늘 픽셀을 덮어쓸 수 있다 — 그때는 <code>MaxViewDistance</code> + <code>bFiniteFarPlane</code> 으로 막는다</td></tr>
+</tbody>
+</table>
+</div>
+
+<p class="note">찍는 타이밍(<code>Timeslice</code>·<code>Mode</code>·<code>Budget</code>·<code>RefreshCapture</code>)은 ③ 편에서 다룬다.</p>
+
+<h2>6. 깨지는 장면 — 증상, 원인, 해결</h2>
+
+<p>“이렇게 두면 이렇게 된다” 를 먼저 보여 주고 원인을 설명한다. 위에서부터 흔한 순서다.</p>
+
+<div class="tablewrap">
+<table class="wide">
+<thead><tr><th>증상</th><th>이렇게 두면</th><th>원인</th><th>확인·해결</th></tr></thead>
+<tbody>
+<tr><td><b>DiffuseFromCapture 를 켰는데 방이 여전히 하늘빛만 받는다</b></td><td><code>r.Mobile.DiffuseFromCapture=1</code> 만 넣었다</td><td><code>r.ReflectionCapture.Runtime</code> 이 0 이면 엔진이 조용히 <b>캡처 디퓨즈 없는 셰이더 경로</b>로 돌아간다. 구운 캡처는 디퓨즈 밉을 채우지 않는다</td><td><code>r.ReflectionCapture.Runtime=1</code> 을 함께 넣는다</td></tr>
+<tr><td><b>Runtime=1 로 바꿨더니 반사가 전부 사라졌다</b></td><td>레벨의 캡처에 <code>Runtime Capture</code> 체크가 없다</td><td>Runtime 플래그가 꺼진 캡처는 장면에 등록되지 않는다. 0 은 구운 것만, 1 은 런타임 것만 — 섞이지 않는다</td><td>캡처마다 <code>bRuntimeCapture</code> 를 켠다</td></tr>
+<tr><td><b>실행 중 콘솔로 DiffuseFromCapture 를 바꿔도 그대로</b></td><td><code>r.Mobile.DiffuseFromCapture 1</code> 을 게임 안에서 입력했다</td><td>읽기 전용 — 셰이더 종류를 고르는 값이라 실행 중에 바뀌지 않는다</td><td>ini 에 넣고 게임을 다시 시작한다</td></tr>
+<tr><td><b>벽 바깥이 방 안 빛을 받는다</b></td><td>방 안 캡처의 반경이 벽 너머까지 닿는다</td><td>캡처는 벽을 모르고, 노멀 보정은 0.5 m 뿐이다(4절)</td><td>캡처 반경을 줄이거나 Box 캡처로 방 모양에 맞춘다</td></tr>
+<tr><td><b>숲 속이 너무 밝다</b></td><td>숲 한가운데 캡처가 나무를 빼고 찍혔다</td><td>폴리지가 기본으로 캡처에 안 그려진다(<code>.Foliage</code> 0)</td><td><code>r.ReflectionCapture.Runtime.Foliage=1</code> 로 비교해 본다</td></tr>
+<tr><td><b>해 질 녘·텔레포트·번쩍임에서 깨진다</b></td><td>캡처를 한 번 찍고 그대로 둔다</td><td>갱신 시점·비용 문제다</td><td><a href="light-runtime-capture-update.html">③ 편</a>에서 다룬다</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>7. Lumen 과 무엇이 같고 다른가</h2>
+
+<p>생각은 같다. <b>공간의 여러 점에서 들어오는 빛을 모아 두고, 픽셀이 노멀 방향으로 읽는다.</b> 다른 것은 빛을 모으는 방법과 그 비용이다.</p>
+
+<div class="tablewrap">
+<table class="wide">
+<thead><tr><th>항목</th><th>Lumen GI</th><th>런타임 캡처 디퓨즈</th></tr></thead>
+<tbody>
+<tr><td><b>렌더러</b></td><td>데스크톱(SM5·SM6). 모바일 렌더러에서는 안 돈다</td><td>모바일 디퍼드 전용</td></tr>
+<tr><td><b>빛을 모으는 점</b></td><td>엔진이 장면을 보고 자동으로</td><td>사람이 놓은 Sphere·Box 캡처</td></tr>
+<tr><td><b>장면 정보</b></td><td>Surface Cache 에 조명을 저장하고, 화면 추적 뒤 더 확실한 추적으로 넘어간다</td><td>캡처 위치에서 찍은 큐브맵 한 장</td></tr>
+<tr><td><b>갱신</b></td><td>조명 변화를 계속 따라간다</td><td><code>Mode</code>·<code>Timeslice</code>·<code>RefreshCapture</code> 로 정한다(③ 편)</td></tr>
+<tr><td><b>벽 새는 문제</b></td><td>추적으로 가림을 안다</td><td>캡처 배치와 0.5 m 노멀 보정에 기댄다</td></tr>
+<tr><td><b>비용</b></td><td>높다</td><td>찍을 때 장면을 더 그리는 비용 + 픽셀마다 캡처 몇 개를 읽는 비용</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>참고로 Lumen 하드웨어 레이트레이싱의 Hit Lighting 에서도 반사 캡처를 쓸 수 있다 — <code>r.Lumen.HardwareRayTracing.HitLighting.ReflectionCaptures</code>, 기본 0. 광선이 적중한 점의 조명을 반사 캡처에서 가져오는 옵션이다. “캡처를 조명원으로 쓴다” 는 발상이 데스크톱 쪽에도 있다는 뜻이다.</p>
+
+<h2>8. 다음 편 — 캡처는 언제 다시 찍나</h2>
+
+<p>캡처는 한 번에 다 찍히지 않는다. 면 6장을 프레임에 나눠 찍고, 해가 지면 다시 찍어야 하고, 텔레포트하면 그 자리 캡처가 필요하다. 언제·얼마나 자주 찍는지, 예산을 어떻게 나누는지는 <a href="light-runtime-capture-update.html">③ 편</a>에서 다룬다.</p>
+
+<h2>9. 공식 문서</h2>
+
+<ul>
+<li><a href="https://dev.epicgames.com/documentation/unreal-engine/reflections-captures-in-unreal-engine">Reflection Captures</a> — 반사 캡처의 기본 개념과 Sphere·Box 캡처 배치.</li>
+<li><a href="https://dev.epicgames.com/documentation/unreal-engine/sky-lights-in-unreal-engine">Sky Lights</a> — 하늘 전체를 하나의 빛으로 쓰는 장치와 그 한계.</li>
+<li><a href="https://dev.epicgames.com/documentation/unreal-engine/rendering-features-for-mobile-games-in-unreal-engine">Rendering Features for Mobile Games</a> — 모바일 렌더러가 지원하는 기능과 디퍼드 경로.</li>
+<li><a href="https://dev.epicgames.com/documentation/unreal-engine/lumen-technical-details-in-unreal-engine">Lumen Technical Details</a> — Surface Cache 와 추적 방식.</li>
+<li><a href="https://dev.epicgames.com/documentation/unreal-engine/using-lumen-global-illumination-on-mobile-in-unreal-engine">Using Lumen GI on Mobile</a> — 모바일에서 Lumen 을 쓰는 조건.</li>
+<li><a href="https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-5-8-release-notes">UE 5.8 릴리스 노트</a> — 5.8 의 렌더링 변경 목록.</li>
+</ul>
+
+<p class="small">런타임 반사 캡처와 <code>r.Mobile.DiffuseFromCapture</code> 를 따로 설명한 공식 문서 페이지는 찾지 못했다. 이 페이지의 기본값과 동작은 UE 5.8 엔진 소스(파일 이름은 본문에)에서 확인한 것이다.</p>
+
+</article>
+
+<footer class="site-foot">
+<p>이 편은 런타임 캡처 디퓨즈의 원리 두 가지(흐린 밉·캡처 겹침)와 켜는 법, 깨지는 장면을 다뤘다. 갱신 시점은 ③ 편, Lumen 과의 계보는 ① 편에 있다.</p>
+</footer>
+
+</div>
+
+<script>
+/* 시뮬레이션 1 — 캡처 밉과, 8×8 밉을 읽는 공.
+   창문 방향 하나를 두고, 면 해상도별 칸 평균 밝기를 예시 모형으로 칠한다.
+   공은 슬라이더와 무관하게 항상 밉 4(8×8) 값을 노멀 방향으로 읽는다. */
+function initCaptureMips(){
+  if (!window.Viz) return;
+  var btnPlay = document.getElementById('mipPlay');
+  var btnReset = document.getElementById('mipReset');
+  var slider = document.getElementById('mipSlider');
+  var sliderOut = document.getElementById('mipVal');
+  var out = document.getElementById('mipOut');
+  var verdict = document.getElementById('mipVerdict');
+  if (!btnPlay || !btnReset || !slider || !sliderOut || !out || !verdict) return;
+
+  var mip = 0;
+  var DIFFUSE_MIP = 4;
+
+  var reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+  function cell(k, v, tone, over){
+    return '<div class="cell' + (over ? ' over' : '') + '"><span class="k">' + k + '</span>' +
+           '<span class="v" style="color:var(--' + tone + ')">' + v + '</span></div>';
+  }
+  function faceRes(){ return 128 >> mip; }
+  function nCells(){ var r = faceRes(); return r > 16 ? 16 : r; }
+
+  // 창문 방향 W(도)에 대한 밝기. 창문은 수평 방향 하나, 화면 가운데 높이의 띠.
+  function winAngle(t){ return (t * 38) % 360; }
+  function glowAt(angleDeg, vFrac, W){
+    var d = Viz.wrap180(angleDeg - W);
+    var cd = Math.cos(d * Math.PI / 180);
+    var h = cd > 0 ? Math.pow(cd, 4) : 0;
+    var vf = Math.max(0, 1 - Math.abs(vFrac - 0.5) / 0.34);
+    return Math.min(1, 0.07 + 0.95 * h * vf);
+  }
+
+  function update(){
+    var r = faceRes();
+    var n = nCells();
+    sliderOut.textContent = String(mip);
+    out.innerHTML =
+      cell('면 해상도 (r.ReflectionCaptureResolution=128)', r + '×' + r + ' — 밉 ' + mip, 'text') +
+      cell('면 하나의 칸 수', r > 16 ? '원본(칸으로 안 나눔)' : n + '×' + n + ' = ' + (n * n) + ' 칸', r > 16 ? 'text-dim' : 'accent') +
+      cell('디퓨즈가 읽는 밉', '가장 작은 밉(7) − 3 = ' + DIFFUSE_MIP + ' → 8×8', 'accent') +
+      cell('스페큘러가 읽는 밉', '거칠기에 따라 — 매끈하면 큰 밉', 'text-dim');
+
+    if (mip <= 2){
+      verdict.className = 'verdict';
+      verdict.innerHTML = '아직 칸이 많아 원본으로 그린다 — 창문이 또렷하다. 스페큘러 반사는 이런 선명한 밉을 거울처럼 읽는다. 디퓨즈가 이 밉을 읽으면 노멀이 조금만 돌아도 밝기가 튄다(위 예상 상자).';
+    } else if (mip < DIFFUSE_MIP){
+      verdict.className = 'verdict';
+      verdict.innerHTML = '칸이 ' + r + '×' + r + ' 로 줄어 창문이 조금 흐려졌다. 아직 디퓨즈용은 아니다 — 디퓨즈는 이보다 한 번 더 흐린 8×8 을 읽는다.';
+    } else if (mip === DIFFUSE_MIP){
+      verdict.className = 'verdict ok';
+      verdict.innerHTML = '<b>디퓨즈가 읽는 8×8 밉.</b> 창문이 여러 칸에 번진 흐린 덩어리가 되었다. 공은 이 밉을 노멀 방향으로 읽으므로, 창문 쪽을 보는 면이 밝고 반대쪽은 어둡다.';
+    } else {
+      verdict.className = 'verdict ok';
+      verdict.innerHTML = '면 전체가 ' + n + '칸(사실상 한 색)이다. 방향 구분이 거의 사라진 반구 평균에 가깝다. 캡처를 다 찍으면 엔진이 이 아래 밉(8×8 이하)에 디퓨즈 조도를 계산해 넣는다.';
+    }
+  }
+
+  var v = Viz.view('cvMip', function(w){ return w < 520 ? 430 : 300; }, function(v){
+    var ctx = v.ctx, w = v.w, h = v.h, c = v.c;
+    if (!(w > 0) || !(h > 0)) return;
+
+    var narrow = w < 520;
+    var pad = 8;
+    var gap = 4;
+    var W = winAngle(v.t);
+    var fs, cx0, cy0;
+
+    if (narrow){
+      fs = Math.min((w - pad * 2 - gap * 3) / 4, 54);
+      cx0 = (w - (fs * 4 + gap * 3)) / 2;
+      cy0 = 26;
+    } else {
+      var crossW = w * 0.64;
+      fs = Math.min((crossW - pad * 2 - gap * 3) / 4, (h - 58) / 3 - gap);
+      cx0 = pad;
+      cy0 = 24;
+    }
+
+    function faceX(col){ return cx0 + col * (fs + gap); }
+    function faceY(row){ return cy0 + row * (fs + gap); }
+
+    // 밝기로 면 칠하기. 칸 수가 16 이하면 격자, 그보다 크면 원본 그림.
+    function paintSideFace(x, y, f){
+      Viz.roundRect(ctx, x, y, fs, fs, 3);
+      ctx.fillStyle = c.sf2; ctx.fill();
+      ctx.strokeStyle = c.line; ctx.lineWidth = 1; ctx.stroke();
+
+      var r = faceRes();
+      var n = nCells();
+      if (r > 16){
+        var wf = Math.floor(W / 90) % 4;
+        if (wf === f){
+          var u = (W - wf * 90) / 90;
+          var ww = fs * 0.20, wh = fs * 0.34;
+          var wx = x + u * (fs - ww);
+          var wy = y + (fs - wh) / 2;
+          Viz.roundRect(ctx, wx, wy, ww, wh, 2);
+          ctx.fillStyle = c.accent; ctx.globalAlpha = 0.95; ctx.fill(); ctx.globalAlpha = 1;
+        } else {
+          ctx.globalAlpha = 0.06;
+          ctx.fillStyle = c.accent;
+          ctx.fillRect(x + 1, y + 1, fs - 2, fs - 2);
+          ctx.globalAlpha = 1;
+        }
+        return;
+      }
+
+      var cw = fs / n;
+      for (var cy = 0; cy < 16 && cy < n; cy++){
+        for (var cx = 0; cx < 16 && cx < n; cx++){
+          var u2 = (cx + 0.5) / n;
+          var v2 = (cy + 0.5) / n;
+          var b = glowAt((f + u2) * 90, v2, W);
+          ctx.globalAlpha = Math.min(1, 0.05 + b);
+          ctx.fillStyle = c.accent;
+          ctx.fillRect(x + 1 + cx * cw, y + 1 + cy * cw, cw + 0.4, cw + 0.4);
+          ctx.globalAlpha = 1;
+        }
+      }
+    }
+
+    function paintFlatFace(x, y, b, label){
+      Viz.roundRect(ctx, x, y, fs, fs, 3);
+      ctx.fillStyle = c.sf2; ctx.fill();
+      ctx.strokeStyle = c.line; ctx.lineWidth = 1; ctx.stroke();
+      ctx.globalAlpha = Math.min(1, 0.05 + b);
+      ctx.fillStyle = c.accent;
+      ctx.fillRect(x + 1, y + 1, fs - 2, fs - 2);
+      ctx.globalAlpha = 1;
+      Viz.text(ctx, label, x + fs / 2, y + fs / 2, c.text, 9, 'center');
+    }
+
+    // 왼쪽: 펼친 큐브맵 십자
+    paintFlatFace(cx0 + (fs * 4 + gap * 3) / 2 - fs / 2, faceY(0), 0.55, '위 · 하늘');
+    for (var f = 0; f < 4; f++){
+      paintSideFace(faceX(f), faceY(1), f);
+      Viz.text(ctx, (f === 0 ? '+X' : f === 1 ? '+Y' : f === 2 ? '−X' : '−Y') + ' 면',
+               faceX(f) + fs / 2, faceY(1) + fs - 9, c.text, 9, 'center');
+    }
+    paintFlatFace(cx0 + (fs * 4 + gap * 3) / 2 - fs / 2, faceY(2), 0.12, '아래 · 땅');
+
+    Viz.text(ctx, '캡처를 펼친 6면 — 옆 4면은 벽, 밝은 것이 창문', pad, 12, c.dim, 9);
+    var infoY = cy0 + fs * 3 + gap * 2 + 12;
+    Viz.text(ctx, faceRes() > 16 ? (faceRes() + '×' + faceRes() + ' — 칸이 많아 원본으로 표시')
+                                  : (nCells() + '×' + nCells() + ' 칸 — 칸 색 = 그 영역 평균'),
+             pad, infoY, c.dim, 9);
+
+    // 오른쪽: 8×8 밉을 노멀 방향으로 읽는 공
+    var sx, sy, R;
+    if (narrow){
+      sx = w / 2;
+      sy = cy0 + fs * 3 + gap * 2 + 92;
+      R = Math.min(64, h - sy - 40);
+    } else {
+      sx = w * 0.83;
+      sy = h * 0.46;
+      R = Math.min(w * 0.14, h * 0.30);
+    }
+    if (R > 16){
+      // 창문은 옆 4면을 따라 수평으로 돈다 → 공에서 보면 창문 방향 d 가 수평면에서 돈다.
+      // dz > 0 이면 창문이 보는 사람 쪽, dz < 0 이면 공 뒤쪽.
+      var a = W * Math.PI / 180;
+      var dx = Math.cos(a), dz = Math.sin(a);
+      ctx.save();
+      ctx.beginPath(); ctx.arc(sx, sy, R, 0, Math.PI * 2); ctx.clip();
+      ctx.fillStyle = c.sf2; ctx.fillRect(sx - R, sy - R, R * 2, R * 2);
+      var G = 28, cellW = (2 * R) / G;
+      for (var gy = 0; gy < 28; gy++){
+        for (var gx = 0; gx < 28; gx++){
+          var nx = ((gx + 0.5) / G) * 2 - 1;
+          var ny = 1 - ((gy + 0.5) / G) * 2;
+          var rr = nx * nx + ny * ny;
+          if (rr >= 1) continue;
+          var nz = Math.sqrt(1 - rr);
+          // 8×8 밉은 이미 반구 평균이라, 노멀과 창문 방향의 내적처럼 부드럽게 변한다(예시 모형).
+          var win = Math.max(0, nx * dx + nz * dz);
+          var sky = Math.max(0, ny) * 0.30;
+          var gnd = Math.max(0, -ny) * 0.06;
+          ctx.globalAlpha = Math.min(1, 0.04 + sky + gnd + 0.85 * win);
+          ctx.fillStyle = c.accent;
+          ctx.fillRect(sx - R + gx * cellW, sy - R + gy * cellW, cellW + 0.6, cellW + 0.6);
+        }
+      }
+      ctx.globalAlpha = 1;
+      ctx.restore();
+      ctx.beginPath(); ctx.arc(sx, sy, R, 0, Math.PI * 2);
+      ctx.strokeStyle = c.line; ctx.lineWidth = 1.5; ctx.stroke();
+
+      var ax = sx + dx * R * 1.35, ay = sy;
+      if (Math.abs(dx) > 0.15){
+        if (dz < 0) ctx.setLineDash([4, 3]);
+        Viz.arrow(ctx, sx + dx * R * 0.2, sy, ax, ay, c.warn, 1.5);
+        ctx.setLineDash([]);
+      }
+      var side = dz > 0.35 ? '창문이 이쪽(보는 쪽)' : (dz < -0.35 ? '창문이 공 뒤쪽 — 테두리만 밝다' : '창문이 옆쪽');
+      Viz.text(ctx, '창문 방향: ' + side, Math.max(80, Math.min(w - 80, sx)), Math.max(12, sy - R - 10), c.warn, 9, 'center');
+
+      var capX = Math.max(125, Math.min(w - 125, sx));
+      Viz.text(ctx, '공 — 항상 8×8 밉(밉 4)을 노멀 방향으로 읽음', capX, sy + R + 16, c.dim, 9, 'center');
+      Viz.text(ctx, '슬라이더를 움직여도 공은 그대로', capX, sy + R + 30, c.dim, 9, 'center');
+    }
+  });
+  if (!v) return;
+
+  if (reduce) v.t = 2.2;
+  var loop = Viz.animate(v, null, { paused: reduce });
+
+  function syncBtn(){
+    var on = !!(loop && loop.playing());
+    btnPlay.textContent = on ? '일시정지' : '재생';
+    btnPlay.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+
+  slider.addEventListener('input', function(){ mip = +slider.value; update(); v.render(); });
+  btnPlay.addEventListener('click', function(){
+    if (!loop) return;
+    if (loop.playing()) loop.pause(); else loop.play();
+    syncBtn();
+  });
+  btnReset.addEventListener('click', function(){
+    mip = 0; slider.value = '0';
+    v.t = 0; update(); v.render();
+  });
+
+  update(); v.render(); syncBtn();
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initCaptureMips);
+else initCaptureMips();
+</script>
+
+<script>
+/* 시뮬레이션 2 — 두 캡처의 겹침, 남은 하늘 몫, 얇은 벽 빛 샘.
+   가중치 = 1 − smoothstep(0.6, 1, 거리/반경), 거리에 노멀 보정 50×dot 을 더한다.
+   작은 캡처 A 를 먼저 읽고, 남은 몫을 B, 그다음 하늘이 가져간다. 값은 예시 모형. */
+function initCaptureOverlap(){
+  if (!window.Viz) return;
+  var btnPlay = document.getElementById('ovPlay');
+  var btnReset = document.getElementById('ovReset');
+  var slider = document.getElementById('ovRadius');
+  var sliderOut = document.getElementById('ovRadiusOut');
+  var normBox = document.getElementById('ovNorm');
+  var out = document.getElementById('ovOut');
+  var verdict = document.getElementById('ovVerdict');
+  if (!btnPlay || !btnReset || !slider || !sliderOut || !normBox || !out || !verdict) return;
+
+  var WORLD_W = 3000, WORLD_H = 1800;
+  var CAP_A = { x: 2200, y: 700 };
+  var CAP_B = { x: 800, y: 950, r: 1000 };
+  var WALL_X = 1700, WALL_T = 40, DOOR0 = 800, DOOR1 = 1000;
+  var PATH = [[420, 1500], [1150, 1200], [1658, 1080], [1658, 820], [1750, 900], [1980, 900], [2520, 900]];
+  var SEGS = ['마당', '마당', '벽 바깥', '문', '문', '방 안'];
+  var NORMALS = [[0, -1], [0, -1], [-1, 0], [-1, 0], [-1, 0], [0, -1]];
+  var SPEED = 260, HOLD = 1.0;
+
+  var radiusA = 800;
+  var normOn = true;
+
+  var segLen = [];
+  var total = 0;
+  for (var i = 0; i < PATH.length - 1; i++){
+    var dx = PATH[i + 1][0] - PATH[i][0], dy = PATH[i + 1][1] - PATH[i][1];
+    var L = Math.sqrt(dx * dx + dy * dy);
+    segLen.push(L); total += L;
+  }
+  var cycle = total / SPEED + HOLD;
+
+  var reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+  function clamp01(x){ return x < 0 ? 0 : (x > 1 ? 1 : x); }
+  function smooth(ratio){
+    var x = clamp01((ratio - 0.6) / 0.4);
+    return x * x * (3 - 2 * x);
+  }
+  function posAt(t){
+    var d = (t % cycle) * SPEED;
+    if (d > total) d = total;
+    var left = d, seg = 0;
+    for (var k = 0; k < segLen.length - 1; k++){
+      if (left > segLen[k]){ left -= segLen[k]; seg = k + 1; }
+      else break;
+    }
+    var a = PATH[seg], b = PATH[seg + 1];
+    var f = segLen[seg] > 0 ? left / segLen[seg] : 0;
+    return { x: a[0] + (b[0] - a[0]) * f, y: a[1] + (b[1] - a[1]) * f, seg: seg, d: d };
+  }
+
+  // 캡처 하나의 가중치. 보정을 쓰면 거리 + 50×dot(캡처→P, 노멀).
+  function weight(cap, px, py, nx, ny, useNorm){
+    var dx = px - cap.x, dy = py - cap.y;
+    var dist = Math.sqrt(dx * dx + dy * dy);
+    var corr = 0;
+    if (useNorm && dist > 1e-6) corr = 50 * (dx * nx + dy * ny) / dist;
+    var ratio = (dist + corr) / Math.max(1, cap.r);
+    return { w: 1 - smooth(ratio), dist: dist + corr, rawDist: dist };
+  }
+
+  function stateAt(t){
+    var p = posAt(t);
+    var n = NORMALS[p.seg] || [0, -1];
+    var a = weight({ x: CAP_A.x, y: CAP_A.y, r: radiusA }, p.x, p.y, n[0], n[1], true);
+    var a0 = weight({ x: CAP_A.x, y: CAP_A.y, r: radiusA }, p.x, p.y, n[0], n[1], false);
+    var b = weight(CAP_B, p.x, p.y, n[0], n[1], true);
+    var b0 = weight(CAP_B, p.x, p.y, n[0], n[1], false);
+    var aFirst = radiusA <= CAP_B.r;   // 셰이더처럼 반경이 작은 캡처부터 읽는다
+    function share(wa, wb){
+      if (aFirst) return { a: wa, b: wb * (1 - wa), sky: (1 - wa) * (1 - wb) };
+      return { a: wa * (1 - wb), b: wb, sky: (1 - wa) * (1 - wb) };
+    }
+    var s1 = share(a.w, b.w);
+    var s0 = share(a0.w, b0.w);
+    return {
+      p: p, seg: SEGS[p.seg], nx: n[0], ny: n[1],
+      aPct: s1.a * 100, bPct: s1.b * 100, skyPct: s1.sky * 100,
+      aGhost: s0.a * 100, bGhost: s0.b * 100, skyGhost: s0.sky * 100,
+      aDist: a.dist, aRawDist: a.rawDist
+    };
+  }
+
+  function cell(k, v, tone, over){
+    return '<div class="cell' + (over ? ' over' : '') + '"><span class="k">' + k + '</span>' +
+           '<span class="v" style="color:var(--' + tone + ')">' + v + '</span></div>';
+  }
+
+  function update(){
+    var s = stateAt(v.t);
+    var leak = s.seg === '벽 바깥' && s.aPct > 20;
+    sliderOut.textContent = String(radiusA);
+    out.innerHTML =
+      cell('P 위치', s.seg + ' (경로 ' + Math.round(s.p.d) + ' / ' + Math.round(total) + ' 유닛)', 'text') +
+      cell('A 기여', Math.round(s.aPct) + ' %', leak ? 'warn' : 'accent', leak) +
+      cell('B 기여', Math.round(s.bPct) + ' %', 'text') +
+      cell('하늘 몫 (Sky Light)', Math.round(s.skyPct) + ' %', 'text-dim') +
+      cell('A 까지 거리 (보정 후 / 반경)', Math.round(s.aDist) + ' / ' + radiusA, 'text-dim');
+
+    if (leak){
+      verdict.className = 'verdict bad';
+      verdict.innerHTML = '벽 바깥이 방 안 빛을 받고 있다(빛 샘) — A 가 ' + Math.round(s.aPct) +
+        '% 를 가져간다. 캡처는 벽을 모르고 노멀 보정은 0.5 m 뿐이다. <b>InfluenceRadius</b> 를 줄이거나 Box 캡처로 방 모양에 맞춘다.';
+    } else if (s.seg === '방 안'){
+      verdict.className = 'verdict ok';
+      verdict.innerHTML = '방 안 — A 가 ' + Math.round(s.aPct) + '% 를 가져가 하늘 몫이 ' +
+        Math.round(s.skyPct) + '% 다. 캡처가 덮은 곳에서는 Sky Light 대신 캡처 빛이 쓰인다.';
+    } else if (s.seg === '문'){
+      verdict.className = 'verdict';
+      verdict.innerHTML = '문 — A 와 B 가 몫을 나눠 갖고 하늘 몫이 ' + Math.round(s.skyPct) +
+        '% 남았다. 방 안으로 더 들어가면 A 몫이 커지고 하늘 몫이 줄어든다.';
+    } else {
+      verdict.className = 'verdict';
+      verdict.innerHTML = '마당 — B 가 ' + Math.round(s.bPct) + '% 를 가져가고 하늘 몫이 ' +
+        Math.round(s.skyPct) + '% 다. 벽 바깥으로 가면 A 의 반경이 얼마나 새는지 보라.';
+    }
+  }
+
+  var v = Viz.view('cvOverlap', function(w){ return w < 520 ? 520 : 320; }, function(v){
+    var ctx = v.ctx, w = v.w, h = v.h, c = v.c;
+    if (!(w > 0) || !(h > 0)) return;
+
+    var s = stateAt(v.t);
+    var narrow = w < 520;
+    var pad = 8;
+    var planX = pad, planY = 24;
+    var planW = narrow ? w - pad * 2 : w * 0.58 - 12;
+    var planH = narrow ? h * 0.50 : h - planY - 14;
+    if (!(planW > 20) || !(planH > 20)) return;
+
+    var scale = Math.min(planW / WORLD_W, planH / WORLD_H);
+    var ox = planX + (planW - WORLD_W * scale) / 2;
+    var oy = planY + (planH - WORLD_H * scale) / 2;
+    function sx(x){ return ox + x * scale; }
+    function sy(y){ return oy + y * scale; }
+
+    ctx.save();
+    ctx.beginPath(); ctx.rect(planX, planY, planW, planH); ctx.clip();
+
+    // 바닥
+    ctx.fillStyle = c.sf2; ctx.fillRect(planX, planY, planW, planH);
+    ctx.globalAlpha = 0.05; ctx.fillStyle = c.accent;
+    ctx.fillRect(sx(0), sy(0), 1750 * scale, 1800 * scale);
+    ctx.globalAlpha = 1;
+    ctx.globalAlpha = 0.07; ctx.fillStyle = c.text;
+    ctx.fillRect(sx(1740), sy(300), 1120 * scale, 1200 * scale);
+    ctx.globalAlpha = 1;
+
+    // 방 벽
+    ctx.fillStyle = c.dim;
+    ctx.fillRect(sx(WALL_X), sy(250), WALL_T * scale, (DOOR0 - 250) * scale);
+    ctx.fillRect(sx(WALL_X), sy(DOOR1), WALL_T * scale, (1550 - DOOR1) * scale);
+    ctx.strokeStyle = c.line; ctx.lineWidth = 1;
+    ctx.strokeRect(sx(1740), sy(300), 1120 * scale, 1200 * scale);
+
+    // 경로
+    ctx.strokeStyle = c.line; ctx.lineWidth = 1.2;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.moveTo(sx(PATH[0][0]), sy(PATH[0][1]));
+    for (var pi = 1; pi < PATH.length; pi++) ctx.lineTo(sx(PATH[pi][0]), sy(PATH[pi][1]));
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // 캡처 B (큰 원)
+    ctx.setLineDash([5, 4]);
+    ctx.strokeStyle = c.dim; ctx.lineWidth = 1.3;
+    ctx.beginPath(); ctx.arc(sx(CAP_B.x), sy(CAP_B.y), CAP_B.r * scale, 0, Math.PI * 2); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.beginPath(); ctx.arc(sx(CAP_B.x), sy(CAP_B.y), Math.max(3, 12 * scale), 0, Math.PI * 2);
+    ctx.fillStyle = c.dim; ctx.fill();
+    Viz.text(ctx, 'B', sx(CAP_B.x) + 8, sy(CAP_B.y) - 8, c.dim, 10);
+
+    // 캡처 A (작은 원 + 60% 원)
+    ctx.setLineDash([5, 4]);
+    ctx.strokeStyle = c.accent; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(sx(CAP_A.x), sy(CAP_A.y), radiusA * scale, 0, Math.PI * 2); ctx.stroke();
+    ctx.globalAlpha = 0.5;
+    ctx.beginPath(); ctx.arc(sx(CAP_A.x), sy(CAP_A.y), radiusA * 0.6 * scale, 0, Math.PI * 2); ctx.stroke();
+    ctx.globalAlpha = 1;
+    ctx.setLineDash([]);
+    ctx.beginPath(); ctx.arc(sx(CAP_A.x), sy(CAP_A.y), Math.max(3, 12 * scale), 0, Math.PI * 2);
+    ctx.fillStyle = c.accent; ctx.fill();
+    Viz.text(ctx, 'A', sx(CAP_A.x) + 8, sy(CAP_A.y) - 8, c.accent, 10);
+
+    // 측정 점 P 와 노멀
+    var px = sx(s.p.x), py = sy(s.p.y);
+    var nx = s.nx, ny = s.ny;
+    Viz.arrow(ctx, px, py, px + nx * 34, py + ny * 34, c.warn, 2);
+    ctx.beginPath(); ctx.arc(px, py, 5, 0, Math.PI * 2);
+    ctx.fillStyle = c.warn; ctx.fill();
+    Viz.text(ctx, 'P', px + 8, py + 12, c.warn, 10);
+
+    var leak = s.seg === '벽 바깥' && s.aPct > 20;
+    if (leak){
+      Viz.text(ctx, '빛 샘 — A ' + Math.round(s.aPct) + '%', px - 6, py + 26, c.warn, 9, 'right');
+    }
+
+    Viz.text(ctx, '마당 — 하늘 보임', sx(110), sy(140), c.dim, 9);
+    Viz.text(ctx, '방', sx(2060), sy(390), c.dim, 9);
+    Viz.text(ctx, '옅은 원 = 반경 60% (가중치 1)', sx(110), sy(1660), c.dim, 9);
+    ctx.restore();
+
+    // ── 막대 ──
+    var bx = narrow ? pad : w * 0.61;
+    var bw = narrow ? w - pad * 2 : w - bx - pad;
+    var by = narrow ? planY + planH + 28 : 46;
+    var barX = bx + 44;
+    var barW = Math.max(30, bw - 44 - 46);
+
+    Viz.text(ctx, 'P 가 받는 몫', bx, by - 18, c.text, 10);
+    if (!normOn) Viz.text(ctx, '점선 테두리 = 노멀 보정 없이', bx + bw, by - 18, c.warn, 9, 'right');
+
+    function row(i, label, pct, ghost, color){
+      var y = by + i * 36;
+      Viz.text(ctx, label, bx, y + 7, color, 9.5);
+      var bwPx = barW * clamp01(pct / 100);
+      Viz.roundRect(ctx, barX, y, barW, 14, 4);
+      ctx.fillStyle = c.sf2; ctx.fill();
+      ctx.strokeStyle = c.line; ctx.lineWidth = 1; ctx.stroke();
+      if (bwPx > 1){
+        Viz.roundRect(ctx, barX + 1, y + 1, Math.max(1, bwPx - 2), 12, 3);
+        ctx.fillStyle = color; ctx.globalAlpha = 0.9; ctx.fill(); ctx.globalAlpha = 1;
+      }
+      if (!normOn){
+        var gw = barW * clamp01(ghost / 100);
+        ctx.setLineDash([3, 3]);
+        ctx.strokeStyle = c.warn; ctx.lineWidth = 1.2; ctx.globalAlpha = 0.65;
+        ctx.strokeRect(barX + 0.5, y + 16.5, Math.max(1, gw), 5);
+        ctx.globalAlpha = 1;
+        ctx.setLineDash([]);
+      }
+      Viz.text(ctx, Math.round(pct) + '%', bx + bw, y + 7, color, 9.5, 'right');
+    }
+
+    row(0, 'A', s.aPct, s.aGhost, c.accent);
+    row(1, 'B', s.bPct, s.bGhost, c.text);
+    row(2, '하늘', s.skyPct, s.skyGhost, c.dim);
+
+    if (narrow){
+      Viz.text(ctx, 'A·B = 캡처가 가져간 몫, 하늘 = 남은 몫', bx, by + 3 * 36 + 12, c.dim, 9);
+    } else {
+      Viz.text(ctx, '반경이 작은 캡처부터 읽고,', bx, by + 3 * 36 + 8, c.dim, 9);
+      Viz.text(ctx, '남은 몫을 B, 그다음 하늘이 가져간다.', bx, by + 3 * 36 + 22, c.dim, 9);
+    }
+  });
+  if (!v) return;
+
+  if (reduce) v.t = 5.5;
+  var loop = Viz.animate(v, function(vv, t){
+    if (Math.floor(t * 8) !== Math.floor((t - 1 / 60) * 8)) update();
+  }, { paused: reduce });
+
+  function syncBtn(){
+    var on = !!(loop && loop.playing());
+    btnPlay.textContent = on ? '일시정지' : '재생';
+    btnPlay.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+
+  slider.addEventListener('input', function(){ radiusA = +slider.value; update(); v.render(); });
+  normBox.addEventListener('change', function(){ normOn = normBox.checked; update(); v.render(); });
+  btnPlay.addEventListener('click', function(){
+    if (!loop) return;
+    if (loop.playing()) loop.pause(); else loop.play();
+    syncBtn();
+  });
+  btnReset.addEventListener('click', function(){
+    radiusA = 800; normOn = true;
+    slider.value = '800'; normBox.checked = true;
+    v.t = 0; update(); v.render();
+  });
+
+  update(); v.render(); syncBtn();
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initCaptureOverlap);
+else initCaptureOverlap();
+</script>
+</body>
+</html>

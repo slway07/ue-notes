@@ -250,6 +250,26 @@
 </a></li>
 </ul>
 </details>
+<details class="cat" data-cat="조명과 그림자">
+<summary><span class="chev"></span>조명과 그림자<span class="n">3</span></summary>
+<ul class="toc">
+<li><a href="pages/light-gi-history.html?v=af133717">
+<span class="t">간접광 ① 간접광 기술의 계보 — 라이트맵에서 Lumen 까지</span>
+<span class="s">벽에 튕겨 들어오는 빛(간접광)을 언리얼은 시대마다 다른 방법으로 만들어 왔다. 미리 굽는 라이트맵, 움직이는 물체용 Indirect Lighting Cache 와 Volumetric Lightmap, 하늘 전체를 하나로 보는 Sky Light, 실시간으로 계산하는 Lumen. 각각 무엇을 포기했는지 보면 UE 5.8 이 모바일에 새 방법을 넣은 이유가 보인다.</span>
+<span class="tags"><span class="tag">Lighting</span><span class="tag">GI</span><span class="tag">Lightmass</span><span class="tag">Volumetric Lightmap</span><span class="tag">Sky Light</span><span class="tag">Lumen</span><span class="tag">Mobile</span></span>
+</a></li>
+<li><a href="pages/light-runtime-capture-gi.html?v=a2bef5a5">
+<span class="t">간접광 ② UE 5.8 런타임 캡처 디퓨즈 — 원리와 켜는 법</span>
+<span class="s">UE 5.8 은 반사 캡처를 실행 중에 찍고(Runtime Reflection Capture), 그 큐브맵의 8×8 밉을 모바일 디퍼드의 디퓨즈 간접광으로 쓴다(r.Mobile.DiffuseFromCapture). 캡처가 덮은 곳은 Sky Light 대신 캡처 빛을 받는다. 원리 두 가지(흐린 밉, 캡처 겹침)와 켜는 법, 깨지는 장면을 본다. 언제 다시 찍는지는 ③ 편.</span>
+<span class="tags"><span class="tag">Lighting</span><span class="tag">GI</span><span class="tag">Reflection Capture</span><span class="tag">Runtime Capture</span><span class="tag">Mobile Deferred</span><span class="tag">Sky Light</span><span class="tag">Lumen</span><span class="tag">UE5.8</span></span>
+</a></li>
+<li><a href="pages/light-runtime-capture-update.html?v=542e61b7">
+<span class="t">간접광 ③ 런타임 캡처는 언제 찍나 — 타임슬라이스·예산·Mode</span>
+<span class="s">런타임 반사 캡처는 한 프레임에 면 한 장씩 나눠 찍고, 가까운 캡처만 예산 안에서 켜고, 기본으로는 한 번만 찍는다. 해가 지거나 텔레포트하면 무엇이 늦게 따라오는지, RefreshCapture 와 CVar 로 어떻게 맞추는지 본다.</span>
+<span class="tags"><span class="tag">Lighting</span><span class="tag">GI</span><span class="tag">Reflection Capture</span><span class="tag">Runtime Capture</span><span class="tag">Timeslice</span><span class="tag">Budget</span><span class="tag">Mobile</span><span class="tag">UE5.8</span></span>
+</a></li>
+</ul>
+</details>
 <details class="cat" data-cat="성능과 최적화">
 <summary><span class="chev"></span>성능과 최적화<span class="n">3</span></summary>
 <ul class="toc">
@@ -292,7 +312,7 @@
 </details>
 </main>
 <footer class="site-foot">
-<p>마지막 갱신 2026-12-02 &middot; 페이지 47개</p>
+<p>마지막 갱신 2026-12-04 &middot; 페이지 50개</p>
 </footer>
 </div>
 <script>

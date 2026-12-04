@@ -1,0 +1,930 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>간접광 ③ 런타임 캡처는 언제 찍나 — 타임슬라이스·예산·Mode</title>
+<meta name="note-title" content="간접광 ③ 런타임 캡처는 언제 찍나 — 타임슬라이스·예산·Mode">
+<meta name="note-summary" content="런타임 반사 캡처는 한 프레임에 면 한 장씩 나눠 찍고, 가까운 캡처만 예산 안에서 켜고, 기본으로는 한 번만 찍는다. 해가 지거나 텔레포트하면 무엇이 늦게 따라오는지, RefreshCapture 와 CVar 로 어떻게 맞추는지 본다.">
+<meta name="note-tags" content="Lighting, GI, Reflection Capture, Runtime Capture, Timeslice, Budget, Mobile, UE5.8">
+<meta name="note-order" content="6">
+<meta name="note-category" content="조명과 그림자">
+<link rel="stylesheet" href="../assets/style.css?v=440c6c87">
+<script src="../assets/viz.js?v=1f25acfe"></script>
+<style>
+.note{font-size:.85rem;color:var(--text-dim);margin:8px 0 18px;line-height:1.6}
+.tablewrap{overflow-x:auto;margin:0 0 16px}
+.tablewrap table{margin:0}
+.tablewrap table.wide{min-width:560px}
+.tablewrap th{white-space:nowrap}
+.stage canvas{touch-action:none}
+.num{font-family:ui-monospace,Consolas,monospace;font-size:.85rem}
+.guessbox{border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:var(--radius);padding:10px 14px;margin:0 0 18px;background:var(--surface)}
+.guessbox p{margin:0 0 8px;font-size:.92rem}
+.guessbox p:last-child{margin-bottom:0}
+details.guess{border-top:1px solid var(--line);padding-top:6px;margin-top:6px;font-size:.9rem}
+details.guess summary{cursor:pointer;color:var(--accent);font-weight:600}
+details.guess p{margin:8px 0 0;color:var(--text-dim);font-size:.88rem}
+.warn{color:var(--warn);font-weight:600}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<p><a class="back" href="../index.html">&larr; 목차</a></p>
+
+<header class="site-head">
+<h1>간접광 ③ 런타임 캡처는 언제 찍나 — 타임슬라이스·예산·Mode</h1>
+<p>런타임 반사 캡처는 한 프레임에 면 한 장씩 나눠 찍고, 가까운 캡처만 예산 안에서 켜고, 기본으로는 한 번만 찍는다. 해가 지거나 텔레포트하면 무엇이 늦게 따라오는지, RefreshCapture 와 CVar 로 어떻게 맞추는지 본다.</p>
+</header>
+
+<p class="note">간접광 시리즈: ① <a href="light-gi-history.html">간접광 기술의 계보 — 라이트맵에서 Lumen 까지</a> · ② <a href="light-runtime-capture-gi.html">UE 5.8 런타임 캡처 디퓨즈 — 원리와 켜는 법</a> · ③ <b>런타임 캡처는 언제 찍나</b></p>
+
+<article>
+
+<h2>1. 장면부터</h2>
+
+<p>런타임 반사 캡처(Runtime Reflection Capture)는 실행 중에 그 자리에서 큐브맵을 찍어 간접광으로 쓴다. 문제는 <b>찍는 순간</b>이다. 같은 기능인데 두 장면에서 다르게 깨진다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>장면</th><th>플레이어가 보는 것</th><th>속으로 일어난 일</th></tr></thead>
+<tbody>
+<tr><td><b>① 던전 입구로 순간이동</b></td><td>도착한 뒤 몇 프레임 동안 벽 색이 이상하다. 이내 정상으로 돌아온다</td><td>새 위치의 캡처가 아직 다 찍히지 않았다. 다 찍히기 전의 캡처는 쓰이지 않으므로, 그 자리는 잠깐 하늘빛이나 멀리 있는 다른 캡처로 칠해진다</td></tr>
+<tr><td><b>② 해가 진 집 안</b></td><td>밖은 어두워졌는데 집 안은 여전히 낮처럼 밝다</td><td>캡처를 한 번만 찍는 모드라, 낮에 찍은 큐브맵이 그대로 쓰인다</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>둘 다 같은 질문으로 모인다 — <b>이 캡처를 언제, 몇 장씩, 언제 다시 찍는가.</b> 이 페이지는 그 답을 정하는 CVar 와 블루프린트 함수를 본다.</p>
+
+<h2>2. 앞 편 요약</h2>
+
+<p><a href="light-runtime-capture-gi.html">② 편</a>에서 런타임 반사 캡처가 실행 중에 큐브맵 — 한 점에서 위·아래·앞·뒤·좌·우 6방향을 찍은 사진 6장 — 을 만들고, 모바일 디퍼드가 그 큐브맵의 8×8 밉을 디퓨즈 간접광으로 읽는 것을 봤다. 찍는 일은 장면을 6방향으로 <b>한 번 더 그리는 일</b>이라 비싸다. 그래서 엔진은 면을 여러 프레임에 나눠 찍고, 카메라에 가까운 캡처만 예산 안에서 켜고, 기본으로는 한 번만 찍는다.</p>
+
+<p>이 페이지의 CVar 는 전부 <code>r.ReflectionCapture.Runtime.</code> 아래에 있고, UE 5.8 엔진 소스 <code>ReflectionEnvironmentCapture.cpp</code> 에서 기본값을 확인했다. 캡처를 켜는 법(<code>r.ReflectionCapture.Runtime=1</code>, <code>r.Mobile.DiffuseFromCapture=1</code>)은 ② 편에 있다.</p>
+
+<h2>3. 언제 찍나 — 시간 나눔·예산·페이드</h2>
+
+<p>캡처 하나를 찍는 일은 그 지점에서 장면을 6방향으로 한 번 더 그리는 일이다. 한 프레임에 6면을 다 그리면 그 프레임만 길어져 화면이 끊긴다. 엔진은 세 가지로 다룬다 — <b>면을 프레임에 나눠 찍고</b>(Timeslice), <b>가까운 캡처만 켜고</b>(Budget), <b>다 찍은 캡처는 서서히 켠다</b>(FadeInTime).</p>
+
+<h3>3.1 면 6장을 프레임에 나눠 찍기 — Timeslice</h3>
+
+<p><code>r.ReflectionCapture.Runtime.Timeslice</code> 는 <b>한 프레임에 찍는 면 수</b>다. 기본 1, 1~6 범위다. 캡처 하나는 면 6장이므로 기본이면 6프레임에 걸쳐 찍힌다. 60 fps 에서 0.1초 — 생각보다 짧지만, 그동안 그 캡처는 아직 완성되지 않았다. 처음 찍는 캡처는 다 찍힌 뒤에야 간접광에 쓰이고, 다시 찍는 중인 캡처는 다 찍힐 때까지 옛 내용이 쓰인다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>Timeslice</th><th>캡처 하나에 걸리는 프레임</th><th>60 fps 에서 시간</th><th>느낌</th></tr></thead>
+<tbody>
+<tr><td><b>1 (기본)</b></td><td>6</td><td>0.1 초</td><td>프레임마다 부담이 가장 고르다. 늦게 완성된다</td></tr>
+<tr><td><b>2</b></td><td>3</td><td>0.05 초</td><td>프레임당 면 2장</td></tr>
+<tr><td><b>3 (에디터 기본값)</b></td><td>2</td><td>0.033 초</td><td>에디터 뷰포트는 <code>TimesliceEditor</code> 3 을 쓴다</td></tr>
+<tr><td><b>6</b></td><td>1</td><td>0.017 초</td><td>한 프레임에 다 찍는다. 그 프레임이 가장 무겁다</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><code>r.ReflectionCapture.Runtime.TimesliceSlow</code> 는 기본 0 이다. 1 로 두면 <code>Timeslice</code> 가 1 일 때 <b>두 프레임에 한 장</b>만 찍는다 — 캡처 하나에 12프레임, 0.2초가 걸린다. 캡처 비용을 더 줄이고 싶을 때 쓴다.</p>
+
+<p><b>언제 쓰나.</b> Timeslice 를 올리면 캡처가 빨리 완성되지만 그 프레임들에 비용이 몰린다. 내리면 프레임당 비용이 고르고 대신 늦게 완성된다. 순간이동이 잦아 "빨리 완성"이 중요하면 올리고, 프레임 끊김이 문제면 1 로 둔다.</p>
+
+<p><b>깨지는 장면.</b> Timeslice 를 6 으로 올려 두고 넓은 맵에서 캡처 여러 개가 동시에 활성되면, 한 프레임에 캡처 수 × 6면을 그려 프레임이 길어진다. 반대로 Timeslice 1 + TimesliceSlow 1 이면 새 캡처 하나가 완성되기까지 0.2초가 걸려, 빠르게 달릴 때 새 구역의 간접광이 늦게 들어온다.</p>
+
+<h3>3.2 예산 — 동시에 켜 두는 캡처 수</h3>
+
+<p><code>r.ReflectionCapture.Runtime.Budget</code> 은 <b>동시에 활성인 런타임 캡처의 최대 개수</b>다. 기본 0 은 무제한 — 장면에 등록된 런타임 캡처가 전부 활성된다. 4 로 두면 카메라에 가까운 4개만 활성되고 나머지는 꺼진다. 이 값은 <b>PIE 와 실행 중에만</b> 적용되고 에디터 뷰포트에서는 무시된다.</p>
+
+<p><code>r.ReflectionCapture.Runtime.BudgetHysteresis</code> 는 기본 1000 유닛이다. 비활성 캡처의 정렬 거리에 이 값을 더한다. 그래서 예산 밖 캡처가 활성 자리를 빼앗으려면 기존 활성 캡처보다 <b>1000 유닛 더 가까워야</b> 한다. 카메라가 두 캡처 사이 경계에 서 있을 때 활성 목록이 들락날락하며 캡처를 새로 찍기 시작하는 것을 막는다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>설정</th><th>동작</th><th>이럴 때</th></tr></thead>
+<tbody>
+<tr><td><code>Budget=0</code> (기본)</td><td>등록된 런타임 캡처 전부 활성</td><td>캡처가 몇 개 없는 좁은 레벨</td></tr>
+<tr><td><code>Budget=4</code></td><td>카메라에 가까운 4개만 활성, 나머지는 페이드아웃</td><td>캡처가 수십 개인 넓은 맵</td></tr>
+<tr><td><code>BudgetHysteresis=0</code></td><td>거리 순위가 바뀔 때마다 활성 목록이 바뀐다</td><td>경계에서 깜빡임이 생긴다</td></tr>
+<tr><td><code>BudgetHysteresis=1000</code> (기본)</td><td>새 캡처가 1000 유닛 더 가까워야 자리를 뺏는다</td><td>경계 근처에서 카메라가 서성일 때</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>3.3 페이드인과 빠른 찍기</h3>
+
+<p><code>r.ReflectionCapture.Runtime.FadeInTime</code> 은 기본 0.5초다. 큐브맵을 다 찍은 뒤 캡처를 <b>서서히 켠다</b>. 0 으로 두면 다 찍힌 순간 툭 켜져 번쩍이는 것처럼 보일 수 있다.</p>
+
+<p><code>r.ReflectionCapture.Runtime.FastRenderOnLoad</code> 는 기본 3 이다. 레벨을 로드한 뒤 처음 예산을 처리할 때, 카메라에 가까운 3개 캡처는 <b>6면을 한 프레임에</b> 모두 찍는다. 로드 직후 주변 간접광이 비어 보이지 않게 하는 장치다.</p>
+
+<p><code>r.ReflectionCapture.Runtime.FastRenderOnTeleport</code>(기본 3)와 <code>r.ReflectionCapture.Runtime.TeleportDistance</code>(기본 5000 유닛)는 한 쌍이다. 카메라가 <b>한 프레임에 5000 유닛 이상</b> 움직이면 엔진은 이를 순간이동으로 본다. 그때 예산 밖 캡처는 페이드 없이 즉시 빼고, 새로 활성된 캡처는 한 번에 찍는다. 1절 ① 장면의 "도착 직후 이상한 벽 색"을 줄이는 값이다.</p>
+
+<p><b>에디터에서 어디를 바꾸나.</b> 캡처마다 다른 값은 레벨의 Reflection Capture 컴포넌트를 선택하고 디테일 패널에서 바꾼다. <b>Runtime Capture</b> 분류에 <b>Runtime Capture</b> 체크(기본 꺼짐, <code>bRuntimeCapture</code>), <b>Post Process Material</b>(Blendable Location 이 <code>Scene Color Before Bloom</code> 이어야 한다), <b>Max View Distance</b>(기본 0 = 제한 없음. 0보다 크면 그 거리 밖 물체를 캡처에서 컬링한다), <b>Finite Far Plane</b>(기본 꺼짐. Max View Distance 가 0보다 커야 쓰이며, 반투명 하늘 같은 먼 형상이 하늘 픽셀을 덮어쓰지 않게 한다)가 있다. <b>Reflection Capture</b> 분류에는 <b>Runtime Skylight Scale</b>(기본 0.1, 0.1, 0.1 — 하늘이 안 보이는 곳에 새어 들게 할 하늘빛 양)과 <b>Brightness</b> 가 있다.</p>
+
+<p>전체에 걸리는 예산·타임슬라이스는 콘솔 명령이나 프로젝트 <code>DefaultEngine.ini</code> 의 <code>[SystemSettings]</code> 에 준다. 모바일처럼 셰이더 컴파일 시점에 정해지는 값(<code>r.Mobile.DiffuseFromCapture</code>)은 실행 중에 바꿀 수 없으므로 ini 에 둔다. 아래는 캡처가 많은 맵을 가정한 <b>예시값</b>이다(Timeslice·Budget 은 기본값이 아니다).</p>
+
+<pre><code>[SystemSettings]
+r.ReflectionCapture.Runtime=1
+r.Mobile.DiffuseFromCapture=1
+r.ReflectionCapture.Runtime.Timeslice=2
+r.ReflectionCapture.Runtime.Budget=4
+r.ReflectionCapture.Runtime.BudgetHysteresis=1000
+r.ReflectionCapture.Runtime.FadeInTime=0.5
+r.ReflectionCapture.Runtime.FastRenderOnLoad=3</code></pre>
+
+<div class="guessbox">
+<p><b>먼저 예상해 보기.</b> <code>r.ReflectionCapture.Runtime.Timeslice</code> 1(기본)이면 캡처 하나를 다 찍는 데 몇 프레임? (A) 1 &nbsp; (B) 6 &nbsp; (C) 60</p>
+<details class="guess"><summary>정답 보기</summary>
+<p>(B). 캡처 하나는 면 6장이고 Timeslice 는 한 프레임에 찍는 면 수다. 1 이면 한 프레임에 한 장씩, 6프레임 만에 완성된다. 60 fps 에서 0.1초다.</p>
+</details>
+</div>
+
+<h3>그림 1 — 타임슬라이스와 예산</h3>
+
+<p><b>무엇을 보고 있나.</b> 옆으로 긴 길 위에 캡처 8개가 2000 유닛 간격으로 서 있고, 카메라가 길을 따라 오가며 각 캡처에 잠깐씩 머문다. 캡처마다 세로 막대 6칸이 그 캡처의 면 6장이다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>그림의 요소</th><th>무엇인가</th></tr></thead>
+<tbody>
+<tr><td><b>길 위의 작은 구</b></td><td>런타임 반사 캡처 하나. 1~8 번</td></tr>
+<tr><td><b>구 위의 세로 막대 6칸</b></td><td>그 캡처의 면 6장. 위에서부터 차례로 찍힌다</td></tr>
+<tr><td><b>회색 글자 「대기」</b></td><td>아직 찍히지 않았고 활성도 아니다</td></tr>
+<tr><td><b>초록 테두리 「찍는」</b></td><td>지금 활성이라 면을 찍고 있다. 막대가 차오른다</td></tr>
+<tr><td><b>「페이드」</b></td><td>6면이 다 찍혀 FadeInTime 동안 서서히 켜지는 중</td></tr>
+<tr><td><b>「활성」</b></td><td>완전히 켜져 간접광에 쓰이는 중</td></tr>
+<tr><td><b>「예산밖」</b></td><td>Budget 밖으로 밀려 서서히 꺼지는 중</td></tr>
+<tr><td><b>카메라 아이콘</b></td><td>플레이어 카메라. 가까운 캡처가 먼저 활성된다</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>무엇을 보면 되나.</b> 처음에는 레벨 로드로 보고 가까운 3개가 이미 6면이 다 찍혀 켜져 있다. 카메라가 움직이면 지나치는 캡처가 하나씩 「찍는」 으로 바뀌며 막대가 차오르고, 다 차면 「페이드」 를 거쳐 「활성」 이 된다. <b>Budget 을 2로 내리면</b> 동시에 켜지는 캡처가 둘로 줄어 나머지가 「예산밖」 으로 꺼지고, 카메라가 다가가야 다시 켜진다.</p>
+
+<div class="panel">
+  <div class="ctl">
+    <button type="button" id="tsPlay" aria-pressed="true">일시정지</button>
+    <button type="button" id="tsReset">처음으로</button>
+  </div>
+  <div class="ctl">
+    <label for="tsSlice">r.ReflectionCapture.Runtime.Timeslice <span class="val" id="tsSliceOut">1</span></label>
+    <input type="range" id="tsSlice" min="1" max="6" step="1" value="1">
+  </div>
+  <div class="ctl">
+    <label for="tsBudget">r.ReflectionCapture.Runtime.Budget <span class="val" id="tsBudgetOut">0</span></label>
+    <input type="range" id="tsBudget" min="0" max="8" step="1" value="0">
+  </div>
+  <div class="ctl">
+    <label for="tsFade">r.ReflectionCapture.Runtime.FadeInTime <span class="val" id="tsFadeOut">0.5 초</span></label>
+    <input type="range" id="tsFade" min="0" max="2" step="0.1" value="0.5">
+  </div>
+  <div class="ctl">
+    <label for="tsHyst">r.ReflectionCapture.Runtime.BudgetHysteresis <span class="val" id="tsHystOut">1000</span></label>
+    <input type="range" id="tsHyst" min="0" max="3000" step="100" value="1000">
+  </div>
+  <div class="stage" data-sim="runtime-capture-timeslice"><canvas id="cvTs" aria-label="길 위에 캡처 8개가 있고 카메라가 오간다. 캡처마다 면 6장을 나타내는 막대가 차오르고, 페이드인과 예산 밖 상태가 색과 글자로 보인다. Timeslice, Budget, FadeInTime, BudgetHysteresis 슬라이더로 동작이 바뀐다."></canvas></div>
+  <div class="readout" id="tsOut"></div>
+  <p class="verdict" id="tsVerdict"></p>
+</div>
+
+<p class="try"><b>해 볼 것.</b> <b>Budget</b> 을 2로 내리고 카메라가 두 캡처 사이에서 머물 때 <b>BudgetHysteresis</b> 를 0 과 1000 으로 바꿔 보라. 0 이면 이웃 캡처가 들락날락하며 「찍는」 과 「예산밖」 을 오가고, 1000 이면 한 번 켜진 쪽이 자리를 지킨다. <b>FadeInTime</b> 을 0 과 0.5 로 바꾸면 캡처가 켜질 때 툭 켜지는지 서서히 켜지는지 비교할 수 있다. <b>Timeslice</b> 를 6 으로 올리면 막대가 한 프레임에 다 차는 것도 보라.</p>
+
+<p class="small">밝기·시간 계수는 개념을 보이기 위한 예시값이다. 엔진 기본값은 6절 표를 본다. 캡처 8개·2000 유닛 간격·카메라 이동은 예시 모형이고, FastRenderOnLoad 는 3 으로 고정해 두었다. 그림은 상태 변화를 눈으로 따라갈 수 있게 실제의 1/3 속도로 보여 준다.</p>
+
+<h2>4. 해가 지면 — Mode 와 RefreshCapture</h2>
+
+<p>3절은 "찍는 동안" 이었다. 4절은 <b>다 찍은 뒤 다시 찍을 것인가</b>다. <code>r.ReflectionCapture.Runtime.Mode</code> 가 정한다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>Mode</th><th>뜻</th><th>해가 지면</th></tr></thead>
+<tbody>
+<tr><td><b>1 (Once)</b></td><td>캡처마다 한 번만 찍는다. 코드의 기본값</td><td>낮에 찍은 큐브맵이 그대로 남는다. <code>RefreshCapture</code> 를 불러야 바뀐다</td></tr>
+<tr><td><b>0 (Continuous)</b></td><td>계속 다시 찍는다. 카메라에 가까운 것부터</td><td>조금 늦게 따라간다. 계속 찍으므로 비용이 든다</td></tr>
+</tbody>
+</table>
+</div>
+
+<p class="note">주의 — CVar 도움말 문장은 0 을 default 라고 적지만, UE 5.8 코드의 기본값은 <b>1</b> 이다. 콘솔에서 <code>r.ReflectionCapture.Runtime.Mode</code> 값을 직접 확인하고 쓰는 것이 안전하다. Mode 와 Budget 은 PIE·실행 중에만 적용되고 에디터 뷰포트에서는 무시된다.</p>
+
+<h3>4.1 RefreshCapture — 한 번만 찍는 모드에서 다시 찍기</h3>
+
+<p>블루프린트에서 Reflection Capture 컴포넌트의 <code>RefreshCapture(bFastRender, bSmoothBlend)</code> 노드를 부르면 다음 가능한 프레임에 다시 찍는다. 인자는 둘 다 기본 false 다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>인자</th><th>false (기본)</th><th>true</th></tr></thead>
+<tbody>
+<tr><td><code>bFastRender</code></td><td>Timeslice 대로 나눠 찍는다</td><td>6면을 한 프레임에 다 찍는다</td></tr>
+<tr><td><code>bSmoothBlend</code></td><td>다 찍힌 순간 새 큐브맵으로 툭 바뀐다</td><td><code>SmoothBlendSlots</code> 에 빈 칸이 있으면 <code>SmoothBlendTime</code> 동안 옛것과 새것을 섞는다. 빈 칸이 없으면 툭 바뀐다</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><code>r.ReflectionCapture.Runtime.SmoothBlendSlots</code> 는 기본 0, 최대 4 다. 섞기에 쓸 수 있는 칸 수이고, <code>r.ReflectionCapture.Runtime.SmoothBlendTime</code> 은 기본 0.5초다. <b>슬롯이 0 이면 <code>bSmoothBlend</code> 를 켜도 섞을 칸이 없어 툭 바뀐다.</b> 부드럽게 바꾸려면 슬롯을 1 이상으로 두어야 한다.</p>
+
+<p>이미 구운(baked) 캡처에 <code>RefreshCapture</code> 를 부르면 아무 일도 일어나지 않고 경고 로그만 남는다. 런타임 캡처(<b>Runtime Capture</b> 체크)에만 듣는 함수다.</p>
+
+<p><b>상황 시나리오.</b> 해가 지는 레벨이라면 레벨 블루프린트에서 태양 고도가 낮아지는 순간에 캡처의 <code>RefreshCapture(true, true)</code> 를 부르고 <code>SmoothBlendSlots</code> 를 1 로 두면, 6면이 한 프레임에 찍힌 뒤 0.5초 동안 옛 낮 큐브맵과 새 저녁 큐브맵이 섞여 자연스럽게 어두워진다. 해가 계속 움직여 이벤트를 자주 부를 수 없다면 <code>Mode=0</code> 이 낫다. 다만 Continuous 는 캡처마다 6프레임에 걸쳐 6면을 계속 다시 그리므로, 캡처가 많은 맵에서는 <code>Budget</code> 과 함께 쓴다.</p>
+
+<div class="guessbox">
+<p><b>먼저 예상해 보기.</b> Mode 1 에서 해가 진 뒤 <code>RefreshCapture</code> 를 <code>bSmoothBlend</code> 없이 부르면? (A) 0.5초 동안 서서히 바뀐다 &nbsp; (B) 다 찍힌 순간 툭 바뀐다</p>
+<details class="guess"><summary>정답 보기</summary>
+<p>(B). 섞기는 <code>bSmoothBlend</code> 와 빈 <code>SmoothBlendSlots</code> 가 <b>둘 다</b> 있어야 한다. 기본값은 <code>bSmoothBlend=false</code>, <code>SmoothBlendSlots=0</code> 이므로 다 찍힌 순간 새 큐브맵으로 바뀐다.</p>
+</details>
+</div>
+
+<h3>그림 2 — 해가 지면 두 모드가 어떻게 따라가나</h3>
+
+<p><b>무엇을 보고 있나.</b> 위아래 두 줄에 같은 방(창 하나)과 바깥 하늘이 있다. 해가 원호를 따라 내려가고 하늘색이 정오 → 해 질 녘 → 밤으로 바뀐다. 방 안 바닥 밝기가 그 캡처의 디퓨즈 간접광이고, 옆의 옅은 점선이 「지금 조명의 정답」 이다.</p>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>그림의 요소</th><th>무엇인가</th></tr></thead>
+<tbody>
+<tr><td><b>위 줄</b></td><td><code>Mode = 1 (Once)</code>. RefreshCapture 를 부를 때만 다시 찍는다</td></tr>
+<tr><td><b>아래 줄</b></td><td><code>Mode = 0 (Continuous)</code>. 6프레임마다 다시 찍어 정답을 조금 늦게 따라간다</td></tr>
+<tr><td><b>하늘과 해</b></td><td>시간에 따라 같이 움직이는 지금 조명. 두 줄이 같은 하늘을 본다</td></tr>
+<tr><td><b>방 바닥의 진한 정도</b></td><td>그 줄의 캡처가 담고 있는 밝기. 숫자로도 보인다</td></tr>
+<tr><td><b>옅은 점선 사각형</b></td><td>지금 조명의 정답 밝기. 캡처가 따라가지 못한 만큼 크기가 다르다</td></tr>
+<tr><td><b>「그대로」</b></td><td>마지막으로 찍은 값이 그대로 쓰이는 중</td></tr>
+<tr><td><b>「찍는 중 n/6」</b></td><td>RefreshCapture 로 면을 찍는 중. n번째 면까지 찍혔다</td></tr>
+<tr><td><b>「섞는 중」</b></td><td>옛 큐브맵에서 새 큐브맵으로 SmoothBlendTime 동안 섞는 중</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>무엇을 보면 되나.</b> 해가 내려가면 옅은 점선(정답)이 먼저 어두워지고, 위 줄의 숫자는 낮 값에 머문다. 차이가 30% 를 넘으면 숫자가 주황으로 바뀐다. 이때 <b>RefreshCapture() 부르기</b> 를 누르면 위 줄이 6면을 찍고, <b>bSmoothBlend</b> 와 <b>SmoothBlendSlots 1 이상</b>이면 0.5초 동안 섞여 따라간다. 아래 줄은 버튼 없이도 계속 조금씩 따라가므로 차이가 작다.</p>
+
+<div class="panel">
+  <div class="ctl">
+    <button type="button" id="sunPlay" aria-pressed="true">일시정지</button>
+    <button type="button" id="sunReset">처음으로</button>
+  </div>
+  <div class="ctl">
+    <button type="button" id="sunRefresh">RefreshCapture() 부르기</button>
+  </div>
+  <div class="ctl chk">
+    <label><input type="checkbox" id="sunFast"> bFastRender</label>
+    <label><input type="checkbox" id="sunBlend"> bSmoothBlend</label>
+  </div>
+  <div class="ctl">
+    <label for="sunSlots">r.ReflectionCapture.Runtime.SmoothBlendSlots <span class="val" id="sunSlotsOut">0</span></label>
+    <input type="range" id="sunSlots" min="0" max="4" step="1" value="0">
+  </div>
+  <div class="ctl">
+    <label for="sunBlendTime">r.ReflectionCapture.Runtime.SmoothBlendTime <span class="val" id="sunBlendTimeOut">0.5 초</span></label>
+    <input type="range" id="sunBlendTime" min="0" max="2" step="0.1" value="0.5">
+  </div>
+  <div class="ctl">
+    <label for="sunSpeed">시간 배속 (예시) <span class="val" id="sunSpeedOut">1.0 배</span></label>
+    <input type="range" id="sunSpeed" min="0.5" max="4" step="0.5" value="1">
+  </div>
+  <div class="stage" data-sim="runtime-capture-sunset"><canvas id="cvSun" aria-label="위아래 두 줄에 같은 방과 하늘이 있다. 해가 내려가며 하늘이 어두워진다. 위 줄 Mode 1 은 마지막 캡처 값을 유지하고, RefreshCapture 버튼을 누르면 면을 찍어 따라간다. 아래 줄 Mode 0 은 계속 다시 찍어 정답을 늦게 따라간다. 옅은 점선이 지금 조명의 정답이다."></canvas></div>
+  <div class="readout" id="sunOut"></div>
+  <p class="verdict" id="sunVerdict"></p>
+</div>
+
+<p class="try"><b>해 볼 것.</b> 해가 해 질 녘(하늘이 주황으로 바뀔 때)이 되면 <b>RefreshCapture() 부르기</b> 를 눌러 보라. 위 줄이 6면을 찍은 뒤 툭 바뀐다. 이어서 <b>bSmoothBlend</b> 를 켜고 <b>SmoothBlendSlots</b> 를 1 로 올린 뒤 다시 눌러 보라 — 이번에는 0.5초 동안 섞여 바뀐다. 아래 줄이 정답을 얼마나 늦게 따라가는지도 같은 화면에서 비교하라. <b>시간 배속</b>을 4배로 올리면 아래 줄의 차이도 커진다.</p>
+
+<p class="small">밝기·시간 계수는 개념을 보이기 위한 예시값이다. 엔진 기본값은 6절 표를 본다. 해의 주기와 방 밝기 모형은 예시이며, 실제 조명·캡처 값은 레벨에 따라 다르다.</p>
+
+<h2>5. 깨지는 장면 표</h2>
+
+<div class="tablewrap">
+<table class="wide">
+<thead><tr><th>증상</th><th>원인</th><th>확인·해결</th></tr></thead>
+<tbody>
+<tr><td><b>해가 졌는데 실내가 낮처럼 밝다</b></td><td><code>Mode=1</code>(Once) 이고 <code>RefreshCapture</code> 를 부르지 않았다. 낮에 찍은 큐브맵이 그대로다</td><td>조명이 바뀌는 이벤트에 <code>RefreshCapture</code> 를 부르거나 <code>Mode=0</code> 으로 둔다. 먼저 콘솔에서 Mode 값이 실제로 1 인지 확인한다</td></tr>
+<tr><td><b>텔레포트 직후 잠깐 빛이 비거나 다르다</b></td><td>타임슬라이스로 아직 6면을 다 찍지 못해 옛 큐브맵이 남아 있다</td><td><code>FastRenderOnTeleport</code>(기본 3)와 <code>TeleportDistance</code>(기본 5000)를 확인한다. 한 프레임 이동이 5000 유닛보다 작으면 엔진이 텔레포트로 보지 않는다</td></tr>
+<tr><td><b>캡처가 켜질 때 번쩍</b></td><td><code>FadeInTime</code> 이 0 이라 다 찍힌 순간 툭 켜진다</td><td><code>FadeInTime</code> 을 0.5 정도로 둔다</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>6. 기본값 한눈에</h2>
+
+<p><code>r.ReflectionCapture.Runtime.</code> 아래에서 갱신에 관계된 CVar 전부다. 기본값은 UE 5.8 <code>ReflectionEnvironmentCapture.cpp</code> 에서 확인했다.</p>
+
+<div class="tablewrap">
+<table class="wide">
+<thead><tr><th>CVar</th><th>기본값</th><th>뜻</th><th>언제 바꾸나</th></tr></thead>
+<tbody>
+<tr><td><code>.Timeslice</code></td><td>1</td><td>한 프레임에 찍는 면 수(1~6)</td><td>캡처를 빨리 완성하려면 올리고, 프레임 끊김이 있으면 1</td></tr>
+<tr><td><code>.TimesliceEditor</code></td><td>3</td><td>에디터 뷰포트에서 쓰는 Timeslice</td><td>에디터에서 캡처가 너무 느리게 완성될 때</td></tr>
+<tr><td><code>.TimesliceSlow</code></td><td>0</td><td>1 이면 Timeslice 가 1 일 때 두 프레임에 한 장</td><td>캡처 비용을 더 줄이고 싶을 때</td></tr>
+<tr><td><code>.Foliage</code></td><td>0</td><td>캡처에 폴리지를 그릴지. 0 이면 나무·풀이 빠진 채 찍힌다</td><td>숲 속 캡처가 주변보다 밝게 나올 때 1 로 비교한다</td></tr>
+<tr><td><code>.DFShadows</code></td><td>0</td><td>캡처에 거리장(Distance Field) 그림자를 쓸지</td><td>캡처 안 그림자가 빠져 너무 밝을 때 비교한다</td></tr>
+<tr><td><code>.Translucency</code></td><td>0</td><td>캡처에 반투명을 그릴지. 켜면 반투명 하늘이 하늘 픽셀을 덮어쓸 수 있다</td><td>유리·물 같은 반투명이 캡처에 꼭 필요할 때. Max View Distance + Finite Far Plane 과 함께</td></tr>
+<tr><td><code>.Mode</code></td><td>1</td><td>0 Continuous = 계속 다시 찍음(가까운 것부터) / 1 Once = 한 번, RefreshCapture 로 다시. PIE·실행 중만. 도움말 글은 0 을 default 라고 적는다</td><td>조명이 계속 바뀌는 레벨이면 0, 아니면 1</td></tr>
+<tr><td><code>.Budget</code></td><td>0</td><td>동시에 활성인 최대 개수. 0 = 무제한, 가까운 것 우선. PIE·실행 중만</td><td>캡처가 많은 넓은 맵에서</td></tr>
+<tr><td><code>.BudgetHysteresis</code></td><td>1000</td><td>비활성 캡처의 정렬 거리에 더하는 값(유닛). 경계 들락날락 방지</td><td>Budget 을 쓸 때. 경계에서 깜빡이면 올린다</td></tr>
+<tr><td><code>.FadeInTime</code></td><td>0.5</td><td>큐브맵을 다 찍은 뒤 페이드인하는 시간(초). 0 이면 툭</td><td>캡처가 켜질 때 번쩍이면 올린다</td></tr>
+<tr><td><code>.FastRenderOnLoad</code></td><td>3</td><td>레벨 로드 뒤 처음 예산 처리 때 6면을 한 프레임에 찍을 가까운 캡처 수</td><td>로드 직후 간접광이 비어 보이면</td></tr>
+<tr><td><code>.FastRenderOnTeleport</code></td><td>3</td><td>텔레포트로 판정될 때 한 번에 찍을 캡처 수</td><td>순간이동이 잦은 레벨에서</td></tr>
+<tr><td><code>.TeleportDistance</code></td><td>5000</td><td>한 프레임 카메라 이동이 이 값(유닛) 이상이면 텔레포트로 본다. 예산 밖 캡처는 페이드 없이 즉시 빼고 새 캡처는 한 번에 찍는다</td><td>순간이동 거리가 5000 유닛보다 짧으면 내린다</td></tr>
+<tr><td><code>.SmoothBlendSlots</code></td><td>0</td><td>RefreshCapture 의 bSmoothBlend 가 쓸 수 있는 칸 수(최대 4)</td><td>부드럽게 바꾸려면 1 이상</td></tr>
+<tr><td><code>.SmoothBlendTime</code></td><td>0.5</td><td>옛 큐브맵과 새 큐브맵을 섞는 시간(초)</td><td>섞는 시간을 늘리거나 줄일 때</td></tr>
+<tr><td><code>.SkyLightPixels</code></td><td>1</td><td>캡처의 하늘 픽셀에 Sky Light 큐브맵을 그려, 하늘이 보이는 곳에서 기존 Sky Light 와 비슷한 빛이 들게 한다. Translucency 를 켜면 반투명 하늘이 덮어쓸 수 있어 MaxViewDistance + Finite Far Plane 으로 막는다</td><td>하늘이 보이는 캡처에서 하늘빛이 어긋날 때</td></tr>
+</tbody>
+</table>
+</div>
+
+<p class="small">부모 스위치 <code>r.ReflectionCapture.Runtime</code>(0 = 구운 캡처만, 1 = 런타임 캡처만)와 모바일 디퓨즈 스위치 <code>r.Mobile.DiffuseFromCapture</code> 는 ② 편에서 다룬다. 이 표의 값은 UE 5.8 순정 엔진 소스에서 확인한 기본값이고, 실제 프로젝트 설정이 이 값을 덮어쓸 수 있다.</p>
+
+<h2>7. 고르는 법</h2>
+
+<div class="tablewrap">
+<table class="wide">
+<thead><tr><th>상황</th><th>권하는 설정</th></tr></thead>
+<tbody>
+<tr><td>조명이 안 바뀌는 레벨</td><td><code>Mode=1</code> 그대로. RefreshCapture 를 부를 일이 없다</td></tr>
+<tr><td>시간에 따라 해가 움직인다</td><td>조명이 바뀔 때 <code>RefreshCapture</code> + <code>bSmoothBlend</code> + <code>SmoothBlendSlots</code> 1 이상. 아니면 <code>Mode=0</code></td></tr>
+<tr><td>캡처가 많은 넓은 맵</td><td><code>Budget</code> 으로 동시 활성 수를 제한하고 <code>BudgetHysteresis</code> 를 함께 쓴다</td></tr>
+<tr><td>순간이동이 잦다</td><td><code>FastRenderOnTeleport</code> 와 <code>TeleportDistance</code>. 이동 거리가 TeleportDistance 보다 짧으면 엔진이 텔레포트로 보지 않는다</td></tr>
+<tr><td>로드 직후 간접광이 비어 보인다</td><td><code>FastRenderOnLoad</code>(기본 3)를 올려 가까운 캡처를 한 프레임에 찍게 한다</td></tr>
+<tr><td>캡처가 켜질 때 번쩍인다</td><td><code>FadeInTime</code> 을 0.5 정도로</td></tr>
+</tbody>
+</table>
+</div>
+
+<p class="small">이 표의 근거는 6절의 CVar 도움말과 3~4절에서 확인한 동작뿐이다. 실제 비용은 레벨의 캡처 수·화면 구성에 따라 달라지므로, 프로파일링으로 확인한다.</p>
+
+<h2>8. 공식 문서</h2>
+
+<ul>
+<li><a href="https://dev.epicgames.com/documentation/unreal-engine/reflections-captures-in-unreal-engine">Reflection Captures</a> — 반사 캡처 컴포넌트와 구운 캡처·런타임 캡처의 개념.</li>
+<li><a href="https://dev.epicgames.com/documentation/unreal-engine/sky-lights-in-unreal-engine">Sky Lights</a> — 하늘빛(Sky Light)의 동작과 설정.</li>
+<li><a href="https://dev.epicgames.com/documentation/unreal-engine/rendering-features-for-mobile-games-in-unreal-engine">Rendering Features for Mobile Games</a> — 모바일 렌더러의 디퍼드 셰이딩과 기능 등급.</li>
+<li><a href="https://dev.epicgames.com/documentation/unreal-engine/lumen-technical-details-in-unreal-engine">Lumen Technical Details</a> — Lumen 의 GI·반사가 조명을 저장하고 추적하는 방식.</li>
+<li><a href="https://dev.epicgames.com/documentation/unreal-engine/using-lumen-global-illumination-on-mobile-in-unreal-engine">Using Lumen GI on Mobile</a> — 모바일에서 Lumen GI 를 쓰는 조건.</li>
+<li><a href="https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-5-8-release-notes">UE 5.8 릴리스 노트</a> — 5.8 의 렌더링 변경 목록.</li>
+</ul>
+
+<p class="small">참고: 런타임 반사 캡처와 <code>r.Mobile.DiffuseFromCapture</code> 를 따로 설명한 공식 문서 페이지는 찾지 못했다. 이 페이지의 기본값·동작은 UE 5.8 엔진 소스(파일 이름은 본문에 적었다)에서 확인한 것이다.</p>
+
+</article>
+
+<footer class="site-foot">
+<p>이 편은 런타임 반사 캡처가 면을 나눠 찍는 방식(타임슬라이스), 동시에 켜는 수(예산), 다시 찍는 시점(Mode·RefreshCapture)을 다뤘다. 캡처가 간접광으로 쓰이는 원리는 ② 편에 있다.</p>
+</footer>
+
+</div>
+
+<script>
+/* 시뮬레이션 1 — 타임슬라이스와 예산.
+   60 프레임/초, 캡처 8개·2000 유닛 간격, 카메라가 캡처마다 잠깐 머무는 예시 모형.
+   Timeslice 만큼 면을 찍고, 다 찍히면 FadeInTime 동안 켠다. Budget 밖은 페이드아웃. */
+function initTimeslice(){
+  if (!window.Viz) return;
+  var btnPlay = document.getElementById('tsPlay');
+  var btnReset = document.getElementById('tsReset');
+  var sliceEl = document.getElementById('tsSlice'), sliceOut = document.getElementById('tsSliceOut');
+  var budgetEl = document.getElementById('tsBudget'), budgetOut = document.getElementById('tsBudgetOut');
+  var fadeEl = document.getElementById('tsFade'), fadeOut = document.getElementById('tsFadeOut');
+  var hystEl = document.getElementById('tsHyst'), hystOut = document.getElementById('tsHystOut');
+  var out = document.getElementById('tsOut');
+  var verdict = document.getElementById('tsVerdict');
+  if (!btnPlay || !btnReset || !sliceEl || !budgetEl || !fadeEl || !hystEl || !out || !verdict) return;
+
+  var N = 8, SPACING = 2000, DWELL = 0.9, MOVE = 1.1;
+  var timeslice = 1, budget = 0, fadeTime = 0.5, hyst = 1000;
+  var caps = [];
+  var cam = { i: 0, dir: 1, mode: 'dwell', t: 0, x: 0 };
+  var clock = 0, uiAcc = 0;
+
+  var reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+  function resetState(){
+    caps = [];
+    for (var i = 0; i < N; i++) caps.push({ faces: 0, fade: 0, done: false, active: false });
+    cam = { i: 0, dir: 1, mode: 'dwell', t: 0, x: 0 };
+    clock = 0;
+    // 레벨 로드 — 가까운 FastRenderOnLoad(3) 개는 6면을 한 프레임에 찍고 켠다
+    for (var k = 0; k < 3; k++){ caps[k].faces = 6; caps[k].done = true; caps[k].fade = 1; caps[k].active = true; }
+  }
+
+  function moveCamera(dt){
+    if (cam.mode === 'dwell'){
+      cam.t += dt;
+      cam.x = cam.i * SPACING + 30 * Math.sin(clock * 9);   // 머무는 동안의 작은 흔들림
+      if (cam.t >= DWELL){ cam.mode = 'move'; cam.t = 0; }
+    } else {
+      cam.t += dt;
+      var u = Math.min(1, cam.t / MOVE);
+      var s = u * u * (3 - 2 * u);
+      cam.x = (cam.i + cam.dir * s) * SPACING;
+      if (u >= 1){
+        cam.i += cam.dir;
+        if (cam.i >= N - 1){ cam.i = N - 1; cam.dir = -1; }
+        else if (cam.i <= 0){ cam.i = 0; cam.dir = 1; }
+        cam.mode = 'dwell'; cam.t = 0;
+      }
+    }
+  }
+
+  function step(dt){
+    clock += dt;
+    moveCamera(dt);
+
+    var dist = [], order = [], i, k;
+    for (i = 0; i < N; i++){
+      dist[i] = Math.abs(cam.x - i * SPACING);
+      order.push(i);
+    }
+    // 비활성 캡처는 정렬 거리에 BudgetHysteresis 를 더한다
+    order.sort(function(a, b){
+      var ka = dist[a] + (caps[a].active ? 0 : hyst);
+      var kb = dist[b] + (caps[b].active ? 0 : hyst);
+      return ka - kb;
+    });
+    var isActive = [];
+    for (i = 0; i < N; i++) isActive[i] = false;
+    var limit = budget > 0 ? Math.min(budget, N) : N;
+    for (k = 0; k < limit; k++) isActive[order[k]] = true;
+
+    for (i = 0; i < N; i++){
+      var cap = caps[i];
+      if (isActive[i]){
+        cap.active = true;
+        if (!cap.done){
+          cap.faces = Math.min(6, cap.faces + timeslice);
+          if (cap.faces >= 6) cap.done = true;
+        }
+        if (cap.done){
+          if (fadeTime <= 0) cap.fade = 1;
+          else cap.fade = Math.min(1, cap.fade + dt / fadeTime);
+        }
+      } else {
+        if (fadeTime <= 0) cap.fade = 0;
+        else cap.fade = Math.max(0, cap.fade - dt / fadeTime);
+        if (cap.fade <= 0){ cap.fade = 0; cap.active = false; }
+      }
+    }
+
+    uiAcc += dt;
+    if (uiAcc >= 0.03){ uiAcc = 0; update(); }
+  }
+
+  function cell(k, v, tone, over){
+    return '<div class="cell' + (over ? ' over' : '') + '"><span class="k">' + k + '</span>' +
+           '<span class="v" style="color:var(--' + tone + ')">' + v + '</span></div>';
+  }
+
+  function update(){
+    var frames = Math.ceil(6 / timeslice);
+    var ms = Math.round(frames / 60 * 1000);
+    var capturing = [];
+    for (var i = 0; i < N; i++){
+      if (caps[i].active && !caps[i].done && caps[i].faces < 6) capturing.push(i + 1);
+    }
+    out.innerHTML =
+      cell('캡처 하나에 걸리는 프레임', String(frames), 'text') +
+      cell('60 fps 에서', ms + ' ms', 'text-dim') +
+      cell('지금 활성 수', String(budget > 0 ? Math.min(budget, N) : N), 'accent') +
+      cell('찍는 중인 캡처 번호', capturing.length ? capturing.join('·') : '없음',
+           capturing.length ? 'accent' : 'text-dim');
+
+    if (budget > 0){
+      verdict.className = 'verdict';
+      verdict.innerHTML = '<b>Budget ' + budget + '.</b> 카메라에 가까운 ' + budget +
+        '개만 활성이고 나머지는 예산 밖으로 꺼진다. BudgetHysteresis ' + hyst +
+        ' 유닛 — 예산 밖 캡처가 자리를 빼앗으려면 기존 활성 캡처보다 이만큼 더 가까워야 한다.' +
+        (hyst === 0 ? ' 0 이면 경계에서 활성 목록이 들락날락한다.' : '');
+    } else if (timeslice >= 6){
+      verdict.className = 'verdict';
+      verdict.innerHTML = '<b>Timeslice ' + timeslice + '.</b> 캡처 하나를 <b>한 프레임</b>에 다 찍는다. 빨리 완성되지만 그 프레임에 6면을 모두 그려 가장 무겁다.';
+    } else if (fadeTime <= 0){
+      verdict.className = 'verdict';
+      verdict.innerHTML = '<b>FadeInTime 0.</b> 6면이 다 찍힌 순간 캡처가 툭 켜진다. 화면에서 번쩍이는 것처럼 보일 수 있다.';
+    } else {
+      verdict.className = 'verdict ok';
+      verdict.innerHTML = '<b>기본 설정.</b> 예산 제한 없이 보이는 캡처가 모두 활성되고, 한 프레임에 ' +
+        timeslice + '면씩 ' + frames + '프레임 만에 찍은 뒤 ' + fadeTime.toFixed(1) + '초 동안 서서히 켜진다.';
+    }
+  }
+
+  resetState();   // Viz.view 가 곧바로 한 번 그리므로 그 전에 캡처 상태를 만들어 둔다
+
+  var v = Viz.view('cvTs', function(w){ return w < 520 ? 225 : 200; }, function(v){
+    var ctx = v.ctx, w = v.w, h = v.h, c = v.c;
+    if (!(w > 0) || !(h > 0)) return;
+
+    var narrow = w < 520;
+    var pad = 10;
+    var colW = (w - pad * 2) / N;
+    var roadY = h - 58;
+    var barTop = 22, cellH = 8, cellGap = 1;
+    var barH = 6 * (cellH + cellGap) - cellGap;
+
+    function capturePx(worldX){ return pad + colW * (0.5 + worldX / SPACING); }
+
+    // 길
+    ctx.strokeStyle = c.line; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(pad, roadY); ctx.lineTo(w - pad, roadY); ctx.stroke();
+    ctx.strokeStyle = c.dim; ctx.lineWidth = 1; ctx.globalAlpha = 0.5;
+    for (var d = 0; d < 14; d++){
+      var dx = pad + (w - pad * 2) * (d + 0.5) / 14;
+      ctx.beginPath(); ctx.moveTo(dx - 6, roadY + 5); ctx.lineTo(dx + 6, roadY + 5); ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+
+    for (var i = 0; i < N; i++){
+      var cap = caps[i];
+      var x = pad + colW * (i + 0.5);
+
+      // 상태 글자
+      var label, tone;
+      if (!cap.done && cap.active){ label = '찍는'; tone = c.accent; }
+      else if (!cap.active && cap.fade > 0){ label = '예산밖'; tone = c.dim; }
+      else if (cap.done && cap.fade > 0 && cap.fade < 0.999){ label = '페이드'; tone = c.accent; }
+      else if (cap.done && cap.fade >= 0.999){ label = '활성'; tone = c.accent; }
+      else { label = '대기'; tone = c.dim; }
+      Viz.text(ctx, label, x, 12, tone, 9, 'center');
+
+      // 면 6장 막대
+      for (var k = 0; k < 6; k++){
+        var by = barTop + k * (cellH + cellGap);
+        Viz.roundRect(ctx, x - 6, by, 12, cellH, 2);
+        if (k < cap.faces){
+          ctx.globalAlpha = cap.fade > 0 ? Math.max(0.35, cap.fade) : 0.4;
+          ctx.fillStyle = c.accent; ctx.fill();
+          ctx.globalAlpha = 1;
+        } else {
+          ctx.fillStyle = c.sf2; ctx.fill();
+          ctx.strokeStyle = c.line; ctx.lineWidth = 1; ctx.stroke();
+        }
+      }
+
+      // 캡처 표시와 기둥
+      var iconY = barTop + barH + 10;
+      ctx.beginPath(); ctx.arc(x, iconY, 5, 0, Math.PI * 2);
+      if (cap.fade > 0){ ctx.globalAlpha = Math.max(0.3, cap.fade); ctx.fillStyle = c.accent; ctx.fill(); ctx.globalAlpha = 1; }
+      else { ctx.fillStyle = c.sf2; ctx.fill(); }
+      ctx.strokeStyle = cap.active ? c.accent : c.line; ctx.lineWidth = cap.active ? 2 : 1; ctx.stroke();
+
+      ctx.strokeStyle = cap.active ? c.accent : c.line; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(x, iconY + 6); ctx.lineTo(x, roadY - 2); ctx.stroke();
+
+      Viz.text(ctx, String(i + 1), x + 9, iconY + 13, c.dim, 9, 'left');
+    }
+
+    // 카메라
+    var camPx = capturePx(cam.x);
+    var camY = roadY - 14;
+    Viz.roundRect(ctx, camPx - 11, camY - 8, 22, 14, 3);
+    ctx.fillStyle = c.text; ctx.fill();
+    ctx.beginPath(); ctx.arc(camPx - 4, camY - 1, 3.2, 0, Math.PI * 2);
+    ctx.fillStyle = c.sf; ctx.fill();
+    ctx.strokeStyle = c.text; ctx.lineWidth = 1; ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(camPx + 11, camY - 6); ctx.lineTo(camPx + 16, camY - 3); ctx.lineTo(camPx + 16, camY - 10); ctx.closePath();
+    ctx.fillStyle = c.text; ctx.fill();
+    Viz.text(ctx, '카메라', camPx, roadY + 18, c.accent, 9, 'center');
+
+    if (narrow){
+      Viz.text(ctx, '막대 6칸 = 큐브맵 면 6장', pad, h - 24, c.dim, 9);
+      Viz.text(ctx, '테두리 = 찍는 중 · 밝기 = 페이드인', pad, h - 10, c.dim, 9);
+    } else {
+      Viz.text(ctx, '막대 6칸 = 큐브맵 면 6장', pad, h - 10, c.dim, 9);
+      Viz.text(ctx, '테두리 = 찍는 중 · 밝기 = 페이드인 정도', w - pad, h - 10, c.dim, 9, 'right');
+    }
+  });
+  if (!v) return;
+
+  // 눈으로 따라갈 수 있게 상태 진행을 실제의 1/3 속도로 보여 준다(계산 자체는 60 프레임/초 모형)
+  var lastT = 0;
+  var loop = Viz.animate(v, function(vv, t){
+    if (t - lastT >= 3 / 60){ lastT = t; step(1 / 60); }
+  }, { paused: reduce });
+
+  function syncBtn(){
+    var on = !!(loop && loop.playing());
+    btnPlay.textContent = on ? '일시정지' : '재생';
+    btnPlay.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+
+  sliceEl.addEventListener('input', function(){
+    timeslice = +sliceEl.value; sliceOut.textContent = String(timeslice); update(); v.render();
+  });
+  budgetEl.addEventListener('input', function(){
+    budget = +budgetEl.value; budgetOut.textContent = String(budget); update(); v.render();
+  });
+  fadeEl.addEventListener('input', function(){
+    fadeTime = +fadeEl.value; fadeOut.textContent = fadeTime.toFixed(1) + ' 초'; update(); v.render();
+  });
+  hystEl.addEventListener('input', function(){
+    hyst = +hystEl.value; hystOut.textContent = String(hyst); update(); v.render();
+  });
+  btnPlay.addEventListener('click', function(){
+    if (!loop) return;
+    if (loop.playing()) loop.pause(); else loop.play();
+    syncBtn();
+  });
+  btnReset.addEventListener('click', function(){
+    resetState(); uiAcc = 0; update(); v.render();
+  });
+
+  resetState(); update(); v.render(); syncBtn();
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initTimeslice);
+else initTimeslice();
+</script>
+
+<script>
+/* 시뮬레이션 2 — 해가 지면: Mode 1(Once) vs Mode 0(Continuous).
+   하늘·해·정답 밝기는 예시 모형. 위 줄은 RefreshCapture 때만 따라가고,
+   아래 줄은 6프레임(0.1초)마다 다시 찍어 조금 늦게 따라간다. */
+function initSunset(){
+  if (!window.Viz) return;
+  var btnPlay = document.getElementById('sunPlay');
+  var btnReset = document.getElementById('sunReset');
+  var btnRefresh = document.getElementById('sunRefresh');
+  var fastEl = document.getElementById('sunFast');
+  var blendEl = document.getElementById('sunBlend');
+  var slotsEl = document.getElementById('sunSlots'), slotsOut = document.getElementById('sunSlotsOut');
+  var blendTimeEl = document.getElementById('sunBlendTime'), blendTimeOut = document.getElementById('sunBlendTimeOut');
+  var speedEl = document.getElementById('sunSpeed'), speedOut = document.getElementById('sunSpeedOut');
+  var out = document.getElementById('sunOut');
+  var verdict = document.getElementById('sunVerdict');
+  if (!btnPlay || !btnReset || !btnRefresh || !fastEl || !blendEl || !slotsEl || !slotsOut ||
+      !blendTimeEl || !blendTimeOut || !speedEl || !speedOut || !out || !verdict) return;
+
+  var CYCLE = 36;                       // 36초 동안 정오 → 밤
+  var simT = 0, speed = 1;
+  var fastRender = false, smoothBlend = false, slots = 0, blendTime = 0.5;
+  var top = { value: 1, faces: 0, capturing: false, lastDone: 0, blending: false, from: 1, to: 1, blendT: 0, flash: 0 };
+  var bot = { value: 1, timer: 0, lastDone: 0 };
+  var uiAcc = 0;
+
+  var reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+  function truthAt(t){
+    var p = (t % CYCLE) / CYCLE;
+    var elev = 90 - 150 * p;            // 정오 90°, 60% 지점에서 0°, 밤은 음수
+    var v = Math.max(0.03, Math.sin(elev * Math.PI / 180));
+    return { elev: elev, v: v };
+  }
+
+  function resetState(){
+    simT = 0; uiAcc = 0;
+    top = { value: 1, faces: 0, capturing: false, lastDone: 0, blending: false, from: 1, to: 1, blendT: 0, flash: 0 };
+    bot = { value: 1, timer: 0, lastDone: 0 };
+  }
+
+  function finishTop(){
+    var target = truthAt(simT).v;
+    top.lastDone = simT;
+    top.faces = 6;
+    top.capturing = false;
+    top.flash = 1.0;
+    if (smoothBlend && slots > 0 && blendTime > 0){
+      top.blending = true;
+      top.from = top.value;
+      top.to = target;
+      top.blendT = 0;
+    } else {
+      top.value = target;
+      top.blending = false;
+    }
+  }
+
+  function step(dt){
+    simT += dt;
+    top.flash = Math.max(0, top.flash - dt);
+
+    if (top.capturing){
+      top.faces += fastRender ? 6 : 1;
+      if (top.faces >= 6) finishTop();
+    }
+    if (top.blending){
+      top.blendT += dt;
+      var u = Math.min(1, top.blendT / Math.max(1e-6, blendTime));
+      top.value = top.from + (top.to - top.from) * u;
+      if (u >= 1){ top.value = top.to; top.blending = false; }
+    }
+
+    bot.timer += dt;
+    if (bot.timer >= 6 / 60){            // 6프레임마다 다시 찍는다(예시)
+      bot.timer = 0;
+      bot.value = truthAt(simT).v;
+      bot.lastDone = simT;
+    }
+
+    uiAcc += 1 / 60;
+    if (uiAcc >= 0.03){ uiAcc = 0; update(); }
+  }
+
+  function topState(){
+    if (top.capturing) return '찍는 중 ' + Math.min(6, top.faces) + '/6';
+    if (top.blending) return '섞는 중';
+    if (top.flash > 0) return '바뀜';
+    return '그대로';
+  }
+
+  function cell(k, v, tone, over){
+    return '<div class="cell' + (over ? ' over' : '') + '"><span class="k">' + k + '</span>' +
+           '<span class="v" style="color:var(--' + tone + ')">' + v + '</span></div>';
+  }
+
+  function update(){
+    var tr = truthAt(simT);
+    var diffTop = Math.abs(top.value - tr.v) * 100;
+    var diffBot = Math.abs(bot.value - tr.v) * 100;
+    var sinceTop = Math.max(0, simT - top.lastDone);
+    var sinceBot = Math.max(0, simT - bot.lastDone);
+
+    var html =
+      cell('위 줄 상태', topState(), top.capturing || top.blending ? 'accent' : (diffTop > 30 ? 'warn' : 'text-dim')) +
+      cell('위 — 찍힌 뒤 지난 시간', sinceTop.toFixed(1) + ' 초', 'text-dim') +
+      cell('위 — 정답과 차이', Math.round(diffTop) + ' %', diffTop > 30 ? 'warn' : 'text', diffTop > 30) +
+      cell('아래 — 찍힌 뒤 지난 시간', sinceBot.toFixed(1) + ' 초', 'text-dim') +
+      cell('아래 — 정답과 차이', Math.round(diffBot) + ' %', diffBot > 30 ? 'warn' : 'text', diffBot > 30);
+    if (smoothBlend && slots === 0){
+      html += '<div class="cell over" style="grid-column:1/-1"><span class="k">bSmoothBlend</span>' +
+              '<span class="v" style="font-size:.9rem;color:var(--warn)">빈 칸이 없어 툭 바뀜</span></div>';
+    }
+    out.innerHTML = html;
+
+    if (smoothBlend && slots === 0){
+      verdict.className = 'verdict bad';
+      verdict.innerHTML = '<b>bSmoothBlend 를 켰지만 SmoothBlendSlots 가 0.</b> 섞을 빈 칸이 없어 RefreshCapture 는 다 찍힌 순간 툭 바뀐다. 부드럽게 바꾸려면 슬롯을 1 이상으로 올린다.';
+    } else if (diffTop > 30 && !top.capturing){
+      verdict.className = 'verdict bad';
+      verdict.innerHTML = '<b>위 줄 캡처가 낡았다.</b> 정답과 ' + Math.round(diffTop) +
+        '% 차이 난다. Mode 1(Once) 은 다시 찍지 않으므로 RefreshCapture 를 불러야 한다. 아래 줄은 계속 다시 찍어 차이가 ' +
+        Math.round(diffBot) + '% 다.';
+    } else if (top.blending){
+      verdict.className = 'verdict ok';
+      verdict.innerHTML = '<b>섞는 중.</b> 옛 큐브맵에서 새 큐브맵으로 ' + blendTime.toFixed(1) + '초 동안 섞는다(예시). 다 섞이면 새 값이 된다.';
+    } else if (diffTop > 30){
+      verdict.className = 'verdict bad';
+      verdict.innerHTML = '<b>위 줄이 정답을 못 따라간다.</b> 해가 내려가는 동안 캡처는 낮 값을 그대로 갖고 있다. RefreshCapture 를 부르거나 Mode 0 으로 바꾼다.';
+    } else {
+      verdict.className = 'verdict ok';
+      verdict.innerHTML = '위 줄과 아래 줄 모두 정답에 가깝다. 위 줄은 RefreshCapture 를 부른 뒤 그대로이고, 아래 줄은 6프레임마다 다시 찍으며 조금 늦게 따라간다.';
+    }
+  }
+
+  function skyLook(tr){
+    var sunset = Math.max(0, Math.min(1, 1 - Math.abs(tr.elev - 6) / 18));
+    var night = Math.max(0, Math.min(1, -tr.elev / 10));
+    return { sunset: sunset, night: night };
+  }
+
+  var v = Viz.view('cvSun', function(w){ return w < 520 ? 342 : 325; }, function(v){
+    var ctx = v.ctx, w = v.w, h = v.h, c = v.c;
+    if (!(w > 0) || !(h > 0)) return;
+
+    var narrow = w < 520;
+    var pad = 10;
+    var tr = truthAt(simT);
+    var look = skyLook(tr);
+    var skyX = pad, skyY = 8, skyW = w - pad * 2, skyH = 54;
+
+    // ── 바깥 하늘 ──
+    Viz.roundRect(ctx, skyX, skyY, skyW, skyH, 6);
+    ctx.fillStyle = c.sf2; ctx.fill();
+    if (look.sunset > 0){ ctx.globalAlpha = 0.5 * look.sunset; ctx.fillStyle = c.warn; ctx.fill(); ctx.globalAlpha = 1; }
+    if (look.night > 0){ ctx.globalAlpha = 0.5 * look.night; ctx.fillStyle = c.dim; ctx.fill(); ctx.globalAlpha = 1; }
+    ctx.strokeStyle = c.line; ctx.lineWidth = 1.2; ctx.stroke();
+
+    var dayFrac = Math.max(0, Math.min(1, 1 - Math.max(0, tr.elev) / 90));
+    var ang = dayFrac * Math.PI / 2;
+    var sunX = skyX + skyW * 0.5 + Math.sin(ang) * skyW * 0.42;
+    var sunY = skyY + 10 + (1 - Math.cos(ang)) * (skyH - 22);
+    if (tr.elev > -3){
+      ctx.globalAlpha = 0.25; ctx.beginPath(); ctx.arc(sunX, sunY, 11, 0, Math.PI * 2);
+      ctx.fillStyle = c.warn; ctx.fill(); ctx.globalAlpha = 1;
+      ctx.beginPath(); ctx.arc(sunX, sunY, 6, 0, Math.PI * 2);
+      ctx.fillStyle = c.warn; ctx.fill();
+    }
+    Viz.text(ctx, '바깥 하늘 — 해 높이 ' + Math.round(tr.elev) + '°', skyX + 6, skyY + 11, c.dim, 9);
+    Viz.text(ctx, '정답 밝기 ' + tr.v.toFixed(2), skyX + skyW - 6, skyY + 11, c.dim, 9, 'right');
+
+    function fillAlpha(a){ return 0.06 + 0.62 * a; }
+
+    function drawRow(title, state, active, value, truthV, diff, rowTop){
+      var roomW = (w - pad * 2) * (narrow ? 0.62 : 0.56);
+      var roomH = narrow ? 96 : 90;
+      var roomY = rowTop + 12;
+      var x0 = pad;
+
+      Viz.text(ctx, title, x0, rowTop + 1, c.text, 10);
+      var tone = active ? c.accent : (diff > 30 ? c.warn : c.dim);
+      Viz.text(ctx, state, x0 + roomW, rowTop + 1, tone, 9.5, 'right');
+
+      // 방
+      Viz.roundRect(ctx, x0, roomY, roomW, roomH, 6);
+      ctx.fillStyle = c.sf2; ctx.fill();
+      ctx.save();
+      ctx.beginPath(); ctx.rect(x0 + 1, roomY + 1, roomW - 2, roomH - 2); ctx.clip();
+      var floorY = roomY + roomH * 0.55;
+      ctx.globalAlpha = fillAlpha(value);
+      ctx.fillStyle = c.accent;
+      ctx.fillRect(x0 + 1, floorY, roomW - 2, roomY + roomH - floorY - 1);
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = c.line; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(x0 + 1, floorY); ctx.lineTo(x0 + roomW - 1, floorY); ctx.stroke();
+      ctx.restore();
+      Viz.roundRect(ctx, x0, roomY, roomW, roomH, 6);
+      ctx.strokeStyle = c.line; ctx.lineWidth = 1.2; ctx.stroke();
+
+      // 창 — 지금 하늘
+      var winW = narrow ? 28 : 34, winH = roomH - 34;
+      var winX = x0 + roomW - winW - 12, winY = roomY + 14;
+      Viz.roundRect(ctx, winX, winY, winW, winH, 3);
+      ctx.fillStyle = c.sf; ctx.fill();
+      if (look.sunset > 0){ ctx.globalAlpha = 0.55 * look.sunset; ctx.fillStyle = c.warn; ctx.fill(); ctx.globalAlpha = 1; }
+      if (look.night > 0){ ctx.globalAlpha = 0.5 * look.night; ctx.fillStyle = c.dim; ctx.fill(); ctx.globalAlpha = 1; }
+      ctx.strokeStyle = c.line; ctx.lineWidth = 1; ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(winX + winW / 2, winY + 2); ctx.lineTo(winX + winW / 2, winY + winH - 2);
+      ctx.moveTo(winX + 2, winY + winH / 2); ctx.lineTo(winX + winW - 2, winY + winH / 2);
+      ctx.stroke();
+      Viz.text(ctx, '방 안', x0 + 7, roomY + 12, c.dim, 9);
+      Viz.text(ctx, '바닥 밝기', x0 + 7, roomY + roomH - 9, c.text, 9);
+
+      // 캡처 사각형과 정답 점선 사각형
+      var sqMax = narrow ? 28 : 34;
+      var sx = x0 + roomW + 14;
+      var cx1 = sx + sqMax / 2;
+      var cx2 = sx + sqMax + 12 + sqMax / 2;
+      var cy = roomY + 16 + sqMax / 2;
+
+      var capSize = 8 + (sqMax - 8) * value;
+      Viz.roundRect(ctx, cx1 - capSize / 2, cy - capSize / 2, capSize, capSize, 3);
+      ctx.globalAlpha = 0.16 + 0.66 * value;
+      ctx.fillStyle = c.accent; ctx.fill(); ctx.globalAlpha = 1;
+      ctx.strokeStyle = c.accent; ctx.lineWidth = 1.2; ctx.stroke();
+
+      var truSize = 8 + (sqMax - 8) * truthV;
+      ctx.setLineDash([3, 3]);
+      Viz.roundRect(ctx, cx2 - truSize / 2, cy - truSize / 2, truSize, truSize, 3);
+      ctx.strokeStyle = c.dim; ctx.lineWidth = 1.2; ctx.stroke();
+      ctx.setLineDash([]);
+
+      Viz.text(ctx, '캡처', cx1, roomY + 8, c.accent, 9, 'center');
+      Viz.text(ctx, '정답', cx2, roomY + 8, c.dim, 9, 'center');
+      Viz.text(ctx, value.toFixed(2), cx1, cy + sqMax / 2 + 11, c.text, 9.5, 'center');
+      Viz.text(ctx, truthV.toFixed(2), cx2, cy + sqMax / 2 + 11, c.dim, 9.5, 'center');
+      Viz.text(ctx, '차이 ' + Math.round(diff) + '%', sx, roomY + roomH - 8, diff > 30 ? c.warn : c.dim, 9);
+    }
+
+    var row0Top = skyY + skyH + 14;
+    var roomH = narrow ? 96 : 90;
+    var row1Top = row0Top + 12 + roomH + 10;
+    var trNow = tr;
+    drawRow('Mode = 1 (Once)', topState(), top.capturing || top.blending,
+            top.value, trNow.v, Math.abs(top.value - trNow.v) * 100, row0Top);
+    drawRow('Mode = 0 (Continuous)', '계속 찍음', true,
+            bot.value, trNow.v, Math.abs(bot.value - trNow.v) * 100, row1Top);
+
+    var legend = narrow ? '점선 = 지금 조명의 정답' : '점선 = 지금 조명의 정답 · 채운 사각형 = 캡처가 담은 밝기';
+    Viz.text(ctx, legend, w / 2, h - 9, c.dim, 9, 'center');
+  });
+  if (!v) return;
+
+  var loop = Viz.animate(v, function(vv, t){ step((1 / 60) * speed); }, { paused: reduce });
+
+  function syncBtn(){
+    var on = !!(loop && loop.playing());
+    btnPlay.textContent = on ? '일시정지' : '재생';
+    btnPlay.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+
+  btnRefresh.addEventListener('click', function(){
+    top.capturing = true;
+    top.faces = 0;
+    top.blending = false;
+    top.flash = 0;
+    if (fastRender){
+      top.faces = 6;
+      finishTop();
+    }
+    update(); v.render();
+  });
+  fastEl.addEventListener('change', function(){ fastRender = fastEl.checked; update(); v.render(); });
+  blendEl.addEventListener('change', function(){ smoothBlend = blendEl.checked; update(); v.render(); });
+  slotsEl.addEventListener('input', function(){ slots = +slotsEl.value; slotsOut.textContent = String(slots); update(); v.render(); });
+  blendTimeEl.addEventListener('input', function(){ blendTime = +blendTimeEl.value; blendTimeOut.textContent = blendTime.toFixed(1) + ' 초'; update(); v.render(); });
+  speedEl.addEventListener('input', function(){ speed = +speedEl.value; speedOut.textContent = speed.toFixed(1) + ' 배'; update(); v.render(); });
+  btnPlay.addEventListener('click', function(){
+    if (!loop) return;
+    if (loop.playing()) loop.pause(); else loop.play();
+    syncBtn();
+  });
+  btnReset.addEventListener('click', function(){
+    resetState();
+    fastRender = false; smoothBlend = false; slots = 0; blendTime = 0.5; speed = 1;
+    fastEl.checked = false; blendEl.checked = false;
+    slotsEl.value = '0'; slotsOut.textContent = '0';
+    blendTimeEl.value = '0.5'; blendTimeOut.textContent = '0.5 초';
+    speedEl.value = '1'; speedOut.textContent = '1.0 배';
+    update(); v.render();
+  });
+
+  resetState(); update(); v.render(); syncBtn();
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initSunset);
+else initSunset();
+</script>
+
+</body>
+</html>
