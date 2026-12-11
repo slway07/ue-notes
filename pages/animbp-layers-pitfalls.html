@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>AnimBP 레이어 ③ 흔한 실수와 런타임 교체</title>
 <meta name="note-title" content="AnimBP 레이어 ③ 흔한 실수와 런타임 교체">
-<meta name="note-summary" content="되돌리지 않는 경우, 인터페이스 없이 쓰는 경우, 조용히 느는 비용. 그리고 런타임 교체 함수.">
-<meta name="note-tags" content="Animation, AnimBP, Linked Anim Layer">
+<meta name="note-summary" content="되돌리지 않는 경우, 인터페이스 없이 쓰는 경우, 조용히 느는 비용과 그룹마다 인스턴스가 생기는 규칙. 그리고 런타임 교체 함수.">
+<meta name="note-tags" content="Animation, AnimBP, Linked Anim Layer, Layer Group">
 <meta name="note-order" content="34">
 <meta name="note-category" content="애니메이션">
 <meta name="theme-color" content="#2f6f4f">
@@ -53,7 +53,60 @@
 
 <h3>레이어를 늘리면 조용히 비용이 는다</h3>
 
-<p>레이어 하나는 런타임 객체 하나다(<a href="animbp-layers-inside.html">②편</a>). 그래프에 노드를 하나 더 놓는 느낌이지만 실제로는 <code>UAnimInstance</code> 와 그 프록시가 하나씩 늘어난다. <b>그룹으로 묶으면 그룹당 하나</b>로 줄어드니, 함께 갈리는 레이어들은 같은 그룹에 두는 편이 낫다.</p>
+<p>레이어 하나하나가 런타임 객체인 것이 아니라, <code>LinkAnimClassLayers</code> 를 부르면 엔진이 레이어를 그룹(Group) 값별로 묶어 <b>그룹마다 인스턴스를 하나씩</b> 만든다. 그룹이 없는(None) 레이어는 레이어마다 하나씩 만든다.</p>
+
+<p class="src">UE 5.8 소스에서 확인한 지점(파일:줄)이다.</p>
+<ul>
+<li><code>AnimInstance.cpp</code>:3817 <code>PerformLinkedLayerOverlayOperation</code> — 3871 레이어를 그룹 이름으로 묶음, 3977 <code>"Ungrouped path - each layer gets a separate instance"</code>, 4040 <code>"Grouped path - each group gets an instance"</code></li>
+<li><code>AnimNode_Root.cpp</code>:13 <code>DefaultSharedGroup</code> — 주석 <code>"All layers sharing the instance by default"</code>, <code>AnimNode_Root.h</code>:27 <code>LayerGroup</code> 기본값</li>
+<li>에디터 Group 툴팁(<code>AnimGraphDetails.cpp</code>:90): <code>"Grouped layers will run using the same underlying instance, so can share state."</code></li>
+<li><code>SkeletalMeshComponent.cpp</code>:1767 <code>TickAnimInstances</code> → 1782 링크된 인스턴스 전부를 매 프레임 <code>UpdateAnimation</code></li>
+<li><code>AnimNode_LinkedAnimGraph.cpp</code>:295 링크 클래스 안의 Linked Anim Graph 노드는 자기 서브 인스턴스를 <code>NewObject</code> 로 만든다</li>
+</ul>
+
+<p>그룹 인스턴스는 링크한 ABP 클래스를 통째로 만든 것이다. 그래서 그 클래스 안에 Linked Anim Graph(서브 ABP)가 있으면 서브 ABP 도 그룹 수만큼 따로 생기고, 그 인스턴스가 실제로 맡은 레이어와 상관없이 매 프레임 갱신된다. 그룹 수는 메인 ABP 에 실제로 놓인 레이어 노드 기준으로 센다(호출하는 노드가 없는 레이어의 그룹은 인스턴스가 생기지 않는다).</p>
+
+<p>기본값은 모든 레이어가 같은 그룹(<code>DefaultSharedGroup</code>) = 인스턴스 1개다. 같은 그룹 레이어는 변수·싱크 그룹·노티파이·몽타주 상태를 공유한다. 그룹을 나누는 것은 "이 레이어들은 상태를 따로 가져야 한다"는 이유가 있을 때만 쓴다. 이유 없이 나누면 인스턴스와 서브 ABP 만 그룹 수만큼 는다.</p>
+
+<p><b>확인하는 법</b>은 이렇다.</p>
+<ul>
+<li>애님 레이어 인터페이스 에디터의 My Blueprint 에서 레이어 선택 → Details 의 Layer &gt; Group (구현 ABP 는 인터페이스 값을 따른다)</li>
+<li>PIE 콘솔에서 <code>obj list class=&lt;링크한 ABP 클래스&gt;_C</code> — 캐릭터 1명당 1개여야 기본 구성이다.</li>
+</ul>
+
+<div class="panel">
+  <div class="ctl">
+    <button type="button" id="lgPlay" aria-pressed="true">일시정지</button>
+    <button type="button" id="lgReset">리셋</button>
+    <button type="button" id="lgDefault">기본값(그룹 1개)</button>
+    <button type="button" id="lgNone" aria-pressed="false">그룹 없음(None)</button>
+  </div>
+  <div class="sl">
+    <label for="lgLayers">layerCount</label>
+    <input type="range" id="lgLayers" min="1" max="12" step="1" value="6">
+    <output id="lgLayersOut">6개</output>
+  </div>
+  <div class="sl">
+    <label for="lgGroups">groupCount</label>
+    <input type="range" id="lgGroups" min="1" max="6" step="1" value="2">
+    <output id="lgGroupsOut">2개</output>
+  </div>
+  <div class="sl">
+    <label for="lgSubs">subGraphsPerClass</label>
+    <input type="range" id="lgSubs" min="0" max="6" step="1" value="4">
+    <output id="lgSubsOut">4개/그룹</output>
+  </div>
+  <div class="sl">
+    <label for="lgChars">characterCount</label>
+    <input type="range" id="lgChars" min="1" max="100" step="1" value="50">
+    <output id="lgCharsOut">50명</output>
+  </div>
+  <div class="stage" data-sim="lg-groups"><canvas id="lgCv" aria-label="캐릭터마다 메인 ABP 상자 하나, 그 아래 그룹 인스턴스 상자, 각 그룹 안에 서브 ABP 상자가 몇 개 생기는지 보여 주고, 모두 매 프레임 갱신되며 위에서 아래로 차례로 깜빡이는 시뮬레이션"></canvas></div>
+  <p class="verdict" id="lgOut"></p>
+  <p class="src">개념 모델 — 실측 아님. 그룹 수와 캐릭터 수로 계산한 인스턴스 수다.</p>
+</div>
+
+<p class="src">공식 문서 — <a href="https://dev.epicgames.com/documentation/en-us/unreal-engine/animation-blueprint-linking-in-unreal-engine">Animation Blueprint Linking</a></p>
 
 <p>다만 레이어를 몇 개 끼우든 <b>그 캐릭터의 애니메이션 작업 자체는 여전히 워커 하나에서 돈다</b>(<a href="animbp-layers-inside.html">②편</a>). 레이어를 늘린다고 계산이 여러 코어로 갈리지는 않는다.</p>
 
@@ -172,6 +225,233 @@
   reset.addEventListener('click', function(){ phase = 0; bug = true; last = null; output(); v.render(); });
   output();
 })();
+</script>
+
+<script>
+/* Layer Group — 그룹마다 생기는 인스턴스와 매 프레임 갱신 */
+function initLg(){
+  if (!window.Viz) return;
+  var cv = document.getElementById('lgCv');
+  var play = document.getElementById('lgPlay');
+  var reset = document.getElementById('lgReset');
+  var defBtn = document.getElementById('lgDefault');
+  var noneBtn = document.getElementById('lgNone');
+  var layersEl = document.getElementById('lgLayers');
+  var groupsEl = document.getElementById('lgGroups');
+  var subsEl = document.getElementById('lgSubs');
+  var charsEl = document.getElementById('lgChars');
+  var layersOut = document.getElementById('lgLayersOut');
+  var groupsOut = document.getElementById('lgGroupsOut');
+  var subsOut = document.getElementById('lgSubsOut');
+  var charsOut = document.getElementById('lgCharsOut');
+  var out = document.getElementById('lgOut');
+  if (!cv || !out || !layersEl || !groupsEl || !subsEl || !charsEl ||
+      !layersOut || !groupsOut || !subsOut || !charsOut) return;
+
+  var layerCount = 6, groupCount = 2, subCount = 4, charCount = 50;
+  var ungrouped = false;
+  var CYCLE = 1.6;
+  var DOT_COLORS = ['rgba(63,125,90,.9)','rgba(154,91,18,.9)','rgba(58,102,160,.9)','rgba(140,74,140,.9)','rgba(178,120,30,.9)','rgba(52,138,138,.9)'];
+
+  function groupTotal(){ return ungrouped ? layerCount : groupCount; }
+
+  function clampGroups(){
+    var max = Math.min(6, layerCount);
+    if (groupCount > max) groupCount = max;
+    if (groupCount < 1) groupCount = 1;
+    groupsEl.value = String(groupCount);
+  }
+
+  function lit(ord, n, t){
+    var p = (t % CYCLE) / CYCLE;
+    var center = p * n;
+    var d = Math.abs(ord + 0.5 - center);
+    if (d > n / 2) d = n - d;
+    return Math.max(0, 1 - d * 1.6);
+  }
+
+  var v = Viz.view('lgCv', function(w){ return w < 520 ? 320 : 340; }, function(v){
+    var c = v.c, ctx = v.ctx, w = v.w, h = v.h;
+    var g = groupTotal();
+    var stageN = 1 + g;
+    var shown = Math.min(4, charCount);
+    var pad = 12, top = 24, bottom = 22, colGap = 8;
+    var colW = (w - pad * 2 - colGap * (shown - 1)) / shown;
+    var mainH = Math.min(20, Math.max(14, colW * 0.22));
+    var groupTop = top + mainH + 5;
+    var gap = g > 6 ? 2 : 4;
+    var rowH = (h - bottom - groupTop - gap * (g - 1)) / g;
+    var innerW = colW - 10;
+
+    function box(bx, by, bw, bh, ord){
+      Viz.roundRect(ctx, bx, by, bw, bh, 5);
+      ctx.fillStyle = c.sf2; ctx.fill();
+      ctx.strokeStyle = c.line; ctx.lineWidth = 1; ctx.stroke();
+      var l = lit(ord, stageN, v.t);
+      if (l > 0.02){
+        ctx.globalAlpha = 0.05 + 0.35 * l;
+        Viz.roundRect(ctx, bx, by, bw, bh, 5);
+        ctx.fillStyle = c.accent; ctx.fill();
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = c.accent; ctx.lineWidth = 1.5;
+        Viz.roundRect(ctx, bx, by, bw, bh, 5); ctx.stroke();
+        ctx.lineWidth = 1;
+      }
+    }
+
+    function sub(sx, sy, size, ord){
+      Viz.roundRect(ctx, sx, sy, size, size, 1.5);
+      ctx.fillStyle = c.sf; ctx.fill();
+      ctx.strokeStyle = c.line; ctx.lineWidth = 1; ctx.stroke();
+      var l = lit(ord, stageN, v.t);
+      if (l > 0.02){
+        ctx.globalAlpha = 0.1 + 0.5 * l;
+        Viz.roundRect(ctx, sx, sy, size, size, 1.5);
+        ctx.fillStyle = c.accent; ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+    }
+
+    Viz.text(ctx, ungrouped ? 'Ungrouped: 레이어마다 인스턴스' : '깜빡임 = 매 프레임 갱신',
+      pad, 13, ungrouped ? c.warn : c.dim, 8.5);
+    Viz.text(ctx, charCount + '명' + (charCount > shown ? ' 중 ' + shown + '명 표시 (+' + (charCount - shown) + '명)' : ''),
+      w - pad, 13, c.dim, 8.5, 'right');
+
+    for (var ci = 0; ci < shown; ci++){
+      var colX = pad + ci * (colW + colGap);
+      box(colX, top, colW, mainH, 0);
+      Viz.text(ctx, 'ABP ' + (ci + 1), colX + 5, top + mainH / 2, c.text, 7.5);
+
+      for (var gi = 0; gi < g; gi++){
+        var gy = groupTop + gi * (rowH + gap);
+        box(colX, gy, colW, rowH, gi + 1);
+
+        var compact = rowH < 30;
+        var labelY, dotY, subY, subSize;
+        if (compact){
+          labelY = gy + rowH * 0.32;
+          dotY = labelY;
+          subY = gy + rowH * 0.66;
+          subSize = 5;
+        } else {
+          var y0 = gy + Math.max(3, (rowH - 31) / 2);
+          labelY = y0 + 4;
+          dotY = y0 + 14;
+          subY = y0 + 21;
+          subSize = Math.min(10, Math.max(5, innerW / 8));
+        }
+
+        Viz.text(ctx, (ungrouped ? 'L' : 'G') + (gi + 1), colX + 5, labelY, c.text, compact ? 6.5 : 7.5);
+
+        var dots = [];
+        for (var li = gi; li < layerCount; li += g) dots.push(li);
+        var dotX = colX + 5 + (compact ? 14 : 0);
+        var avail = compact ? innerW - 14 : innerW;
+        var r = Math.min(compact ? 2.2 : 3.6, Math.max(1.1, (avail - (dots.length - 1) * 1.5) / (2 * dots.length)));
+        for (var di = 0; di < dots.length; di++){
+          ctx.beginPath();
+          ctx.arc(dotX + r + di * (2 * r + 1.5), dotY, r, 0, Math.PI * 2);
+          ctx.fillStyle = DOT_COLORS[dots[di] % DOT_COLORS.length];
+          ctx.fill();
+        }
+
+        if (subCount > 0){
+          var sgap = subSize > 6 ? 2 : 1.5;
+          var perRow = Math.max(1, Math.floor((innerW + sgap) / (subSize + sgap)));
+          for (var si = 0; si < subCount; si++){
+            var rowIdx = Math.floor(si / perRow), colIdx = si % perRow;
+            var rowN = Math.min(perRow, subCount - rowIdx * perRow);
+            var rowW = rowN * subSize + (rowN - 1) * sgap;
+            var sx = colX + (colW - rowW) / 2 + colIdx * (subSize + sgap);
+            var sy = subY + rowIdx * (subSize + sgap);
+            sub(sx, sy, subSize, gi + 1);
+          }
+        }
+      }
+    }
+
+    var linkedN = g * charCount;
+    var subN = g * subCount * charCount;
+    Viz.text(ctx, '프레임당 갱신: 링크 ' + linkedN + ' + 서브 ' + subN + ' = ' + (linkedN + subN) + '회',
+      pad, h - 10, c.dim, 8);
+  });
+  if (!v) return;
+
+  var reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  var loop = Viz.animate(v, function(){}, { paused: reduce });
+
+  function sync(){
+    layersOut.textContent = layerCount + '개';
+    groupsOut.textContent = ungrouped ? '레이어마다(' + layerCount + '개)' : groupCount + '개';
+    subsOut.textContent = subCount + '개/그룹';
+    charsOut.textContent = charCount + '명';
+    if (noneBtn) noneBtn.setAttribute('aria-pressed', ungrouped ? 'true' : 'false');
+    var on = !!(loop && loop.playing());
+    if (play){
+      play.textContent = on ? '일시정지' : '재생';
+      play.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+  }
+
+  function verdict(){
+    var g = groupTotal();
+    var link = g * charCount;
+    var subInst = g * subCount * charCount;
+    var baseLink = charCount;
+    var baseSub = subCount * charCount;
+    var s = (ungrouped ? 'Ungrouped: 레이어마다 인스턴스 — ' : '') +
+      '그룹 ' + g + '개 — 캐릭터 ' + charCount + '명에 링크 인스턴스 ' + link + ', 서브 ABP ' + subInst + '. ' +
+      '프레임당 갱신 ' + (link + subInst) + '회. 그룹 1개였다면 링크 ' + baseLink + ', 서브 ' + baseSub + '에 갱신 ' + (baseLink + baseSub) + '회.';
+    if (g > 1){
+      s += ' 기본값(1개) 대비 링크 +' + (link - baseLink) + ', 서브 +' + (subInst - baseSub) +
+        ' — 그룹이 ' + (g - 1) + '개 더 늘어난 몫.';
+    }
+    out.className = 'verdict' + (g > 1 ? ' bad' : ' ok');
+    out.textContent = s;
+  }
+
+  function refresh(){
+    clampGroups();
+    sync();
+    verdict();
+    v.render();
+  }
+
+  if (play) play.addEventListener('click', function(){
+    if (!loop) return;
+    if (loop.playing()) loop.pause(); else loop.play();
+    sync();
+  });
+  if (reset) reset.addEventListener('click', function(){
+    layerCount = 6; groupCount = 2; subCount = 4; charCount = 50; ungrouped = false;
+    layersEl.value = '6'; groupsEl.value = '2'; subsEl.value = '4'; charsEl.value = '50';
+    groupsEl.disabled = false;
+    v.t = 0;
+    refresh();
+  });
+  if (defBtn) defBtn.addEventListener('click', function(){
+    ungrouped = false;
+    groupCount = 1;
+    groupsEl.disabled = false;
+    refresh();
+  });
+  if (noneBtn) noneBtn.addEventListener('click', function(){
+    ungrouped = !ungrouped;
+    groupsEl.disabled = ungrouped;
+    refresh();
+  });
+  layersEl.addEventListener('input', function(){ layerCount = parseInt(layersEl.value, 10) || 1; refresh(); });
+  groupsEl.addEventListener('input', function(){ groupCount = parseInt(groupsEl.value, 10) || 1; refresh(); });
+  subsEl.addEventListener('input', function(){ subCount = parseInt(subsEl.value, 10) || 0; refresh(); });
+  charsEl.addEventListener('input', function(){ charCount = parseInt(charsEl.value, 10) || 1; refresh(); });
+
+  sync();
+  verdict();
+  v.render();
+}
+
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initLg);
+else initLg();
 </script>
 
 </body>

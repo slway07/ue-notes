@@ -1,0 +1,681 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>스켈레탈 메시 본 수 — 네 가지 숫자와 5.8 변화</title>
+<meta name="note-title" content="스켈레탈 메시 본 수 — 네 가지 숫자와 5.8 변화">
+<meta name="note-summary" content="본 수는 하나가 아니다. 전체 본·섹션 본 맵·LOD 필요 본·정점당 Influence 가 각각 다른 비용을 정한다. 8/16비트 인덱스와 5.8에서 바뀐 섹션 분할.">
+<meta name="note-tags" content="Skeletal Mesh, Bone, GPU Skinning, Bone Index, LOD, Optimization">
+<meta name="note-order" content="5">
+<meta name="note-category" content="성능과 최적화">
+<link rel="stylesheet" href="../assets/style.css?v=440c6c87">
+<script src="../assets/viz.js?v=1f25acfe"></script>
+<style>
+.tablewrap{overflow-x:auto;margin:0 0 16px}
+.tablewrap table{margin:0}
+.tablewrap table.wide{min-width:560px}
+.tablewrap th{white-space:nowrap}
+.tablewrap td,.tablewrap th{overflow-wrap:normal}
+.tablewrap code{white-space:nowrap}
+.sl.off{opacity:.42}
+.sl.off output{color:var(--text-dim)}
+pre code{font-size:.76rem}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<p><a class="back" href="../index.html">&larr; 목차</a></p>
+
+<header class="site-head">
+<h1>스켈레탈 메시 본 수 — 네 가지 숫자와 5.8 변화</h1>
+<p>"본 몇 개짜리 캐릭터야?" &mdash; 이 질문 하나로는 비용을 정할 수 없다. 본 수는 <b>전체 본</b>·<b>섹션 본 맵</b>·<b>LOD 필요 본</b>·<b>정점당 Influence</b> 로 나뉘고, 각각 다른 곳에 비용을 쓴다. 256 경계와 5.8에서 바뀐 섹션 분할까지 숫자로 본다.</p>
+</header>
+
+<article>
+
+<h2>1. 숫자 네 개 — "본 수"는 하나가 아니다</h2>
+
+<p>캐릭터를 최적화할 때 "본 몇 개짜리야?" 라고 묻기 쉽다. 하지만 엔진과 GPU 가 보는 본 수는 하나가 아니다. 아래 네 숫자가 각각 다른 비용을 정한다.</p>
+
+<div class="tablewrap">
+<table class="wide">
+<thead><tr><th>이름</th><th>뜻</th><th>무엇의 비용을 정하나</th></tr></thead>
+<tbody>
+<tr><td><b>Total Bones</b></td><td>메시가 참조하는 스켈레톤의 전체 본 수</td><td>스켈레톤 전체 크기·본 인덱스 공간, CPU 포즈 평가의 상한</td></tr>
+<tr><td><b>Bone Map</b></td><td>렌더링 때 섹션이 실제로 참조하는 본 목록</td><td>본 인덱스 폭(8/16비트), (5.8 이전) 섹션 분할</td></tr>
+<tr><td><b>Required Bones</b></td><td>LOD 별로 실제 평가·블렌드하는 본 목록</td><td>CPU 포즈 평가·블렌드·컴포넌트 공간 변환</td></tr>
+<tr><td><b>Bone Influences</b></td><td>정점 하나에 영향을 주는 본 수</td><td>GPU 스키닝 연산(정점 × Influence)</td></tr>
+</tbody>
+</table>
+</div>
+
+<p class="small">전체 본 수만 보고 GPU 비용을 판단하지 않는다.</p>
+
+<p><b>언제 구분하나.</b> "본을 줄이면 빨라지나?" 를 판단할 때다. GPU 스키닝은 정점과 Influence 가 정하고, CPU 포즈 평가는 Required Bones 가 정한다. 어느 쪽이 병목인지에 따라 줄일 숫자가 다르다.</p>
+
+<p><b>어떻게 보나.</b> Total Bones 와 Bone Map 은 메시·섹션 데이터에서, Required Bones 는 LOD 별 렌더 데이터에서, Influence 는 정점 버퍼의 최대값에서 확인한다(7절의 API).</p>
+
+<p><b>이렇게 하면 깨진다.</b> Total Bones 만 보고 "본이 300개라 무겁다" 고 결론 내리면, 정점 2,000개·Influence 1 짜리 메시를 놓친다. 반대로 Required Bones 를 보지 않고 LOD 마다 같은 본을 평가하면 먼 LOD 에서 CPU 비용이 줄지 않는다.</p>
+
+<h2>2. 256 — 8비트와 16비트 인덱스의 경계</h2>
+
+<p>본 인덱스는 정점마다 "이 정점이 어느 본에 얼마나 묶였나" 를 가리키는 번호다. 8비트 부호 없는 정수는 <b>0~255, 256개</b>를 표현한다. 16비트는 <b>0~65,535, 65,536개</b>다.</p>
+
+<p>5.8 의 렌더러 설정 주석은 이렇게 적혀 있다.</p>
+
+<pre><code>// Engine/Source/Runtime/Engine/Classes/Engine/RendererSettings.h:1440  (UE 5.8)
+"Deprecated 5.8: All platforms now support 16-bit bone indices.
+ 8-bit indices are still used automatically for sections with fewer than 256 bones."</code></pre>
+
+<p>즉 5.8 에서는 <b>모든 플랫폼이 16비트를 지원</b>하고, 엔진은 <b>섹션 본이 256개 미만이면 8비트를 자동으로</b> 고른다. 경계값인 본 256개는 "256개 미만" 이 아니므로 16비트가 선택된다. 설정 <code>bSupport16BitBoneIndex</code>(콘솔 변수 <code>r.GPUSkin.Support16BitBoneIndex</code>)는 폐기됐다 &mdash; 플랫폼별로 켜고 끌 필요가 없다.</p>
+
+<p>인덱스가 차지하는 바이트는 이렇게 계산한다.</p>
+
+<pre><code>인덱스 바이트 = 정점 수 × 정점당 Influence × (8비트 ? 1 : 2)
+
+정점 20,000 × Influence 4 = 80,000 인덱스
+8비트  → 80,000 × 1 =  80,000 B
+16비트 → 80,000 × 2 = 160,000 B</code></pre>
+
+<p>이 값은 <b>본 인덱스 부분만</b> 이다. 웨이트·노멀·UV·위치 버퍼는 따로 든다. 인덱스 폭이 두 배가 됐다고 정점 버퍼 전체가 두 배가 되는 것은 아니다.</p>
+
+<p><b>언제 신경 쓰나.</b> 섹션의 본 맵이 256을 넘나드는지 볼 때다. 5.8 에서는 설정을 찾을 필요 없이 엔진이 자동으로 고르지만, 16비트가 되면 인덱스 대역폭이 두 배가 된다.</p>
+
+<p><b>어떻게 확인하나.</b> <code>FSkeletalMeshLODRenderData::DoesVertexBufferUse16BitBoneIndex()</code> 로 그 LOD 의 정점 버퍼가 16비트 인덱스를 쓰는지 본다. 쿡 결과에서도 확인할 수 있다(7절).</p>
+
+<p><b>이렇게 하면 깨진다.</b> 인덱스 바이트를 "정점 버퍼 크기" 로 오해하면 메모리 예산을 잘못 잡는다. 또 Influence 와 정점 수를 곱하지 않고 본 수만으로 계산하면 8비트/16비트 차이를 과대평가한다.</p>
+
+<h2>3. GPU 스키닝 — 본 수가 아니라 정점 × Influence</h2>
+
+<p>GPU 스키닝은 정점마다 <b>Influence 수만큼 본 행렬을 곱해 더한다.</b> 그래서 한 프레임의 가중 변환 수는 본 수가 아니라 정점 수와 Influence, 그리고 캐릭터 수로 정해진다.</p>
+
+<pre><code>가중 변환/프레임 = 정점 수 × 정점당 Influence × 캐릭터 수
+20,000 × 4 × 50 = 4,000,000</code></pre>
+
+<p>본을 100개에서 300개로 늘려도 정점 20,000·Influence 4 라면 한 캐릭터의 가중 변환은 <b>둘 다 80,000회</b>다. GPU 스키닝 쪽 작업량은 그대로다. 본 수가 늘면 대신 <b>CPU 포즈 평가</b>, <b>본 행렬 업로드</b>, 스켈레톤 메모리가 는다.</p>
+
+<p>Influence 를 줄이는 전역 수단도 있다. <code>r.GPUSkin.Limit2BoneInfluences</code> 와 <code>DefaultBoneInfluenceLimit</code> 는 <b>에셋은 그대로 두고</b> GPU 스킨 버텍스 셰이더의 명령 수를 줄인다(기본 4 대신 2). 품질이 달라지므로 적용 전후 변형을 봐야 한다.</p>
+
+<p><b>언제 구분하나.</b> GPU 스키닝이 병목인지 CPU 포즈 평가가 병목인지 나눌 때다. GPU 쪽이면 정점·Influence 를, CPU 쪽이면 Required Bones 를 먼저 본다.</p>
+
+<p><b>어떻게 보나.</b> 정점 수와 <code>GetVertexBufferMaxBoneInfluences()</code> 로 한 정점의 최대 Influence 를 확인하고, 캐릭터 수를 곱해 어림한다. 실제 시간은 프로파일러로 잰다.</p>
+
+<p><b>이렇게 하면 깨진다.</b> "본을 300개로 늘렸으니 GPU 스키닝이 3배" 라고 예상하면 틀린다. 반대로 Influence 를 4에서 2로 줄이면 GPU 스키닝 작업은 절반이 되지만, 본 수는 그대로라 CPU 포즈 평가는 줄지 않는다.</p>
+
+<h2>4. 5.8 이전과 5.8 — 섹션 분할이 사라졌다</h2>
+
+<p>5.8 에서 본 수와 관련해 바뀐 것은 인덱스 폭만이 아니다. <b>섹션을 본 수로 쪼개던 규칙</b>도 폐기됐다.</p>
+
+<div class="tablewrap">
+<table class="wide">
+<thead><tr><th>항목</th><th>5.8 이전</th><th>5.8</th></tr></thead>
+<tbody>
+<tr><td>16비트 인덱스</td><td>설정과 플랫폼 지원을 확인해야 했다</td><td>모든 플랫폼 지원. 설정(<code>bSupport16BitBoneIndex</code>)은 폐기</td></tr>
+<tr><td>섹션당 본 제한</td><td><code>MaxSkinBones</code> 로 제한. 넘으면 섹션을 청크로 나눠 드로우가 늘 수 있었다</td><td>본 수 때문에 섹션을 나누지 않는다. <code>MaxSkinBones</code> 설정도 폐기</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>5.8 주석은 이렇게 적혀 있다.</p>
+
+<pre><code>// RendererSettings.h:1520  (UE 5.8)
+"Deprecated 5.8: Sections are no longer split based on bone count."</code></pre>
+
+<p><code>MaxSkinBones</code> 의 표시 이름은 <b>Maximum bones per Sections</b> 였다. 5.8 이전에는 섹션 하나가 이 값보다 많은 본을 참조하면 엔진이 섹션을 여러 청크로 나눴고, 청크마다 드로우가 생길 수 있었다.</p>
+
+<p>예를 들어 섹션 하나가 본 300개를 참조하고 제한이 256이라면 청크는 2개다. 캐릭터 100명을 단일 패스·배칭 없음으로 그린다고 가정하면 드로우는 <b>100 &rarr; 200</b> 이 된다. 5.8 에서는 이 이유로 드로우가 늘지 않는다.</p>
+
+<p><b>언제 비교하나.</b> 5.8 이전 빌드와 성능을 비교하거나, 5.8 에서 본 수를 늘릴 때다. 5.8 에서는 본 수 때문에 드로우가 늘지 않으므로, 본을 줄여 얻는 이득은 CPU 포즈 평가·업로드 쪽에서 찾아야 한다.</p>
+
+<p><b>어떻게 확인하나.</b> 5.8 이전 빌드는 <code>MaxSkinBones</code> 와 실제 드로우 수를 함께 본다. 5.8 은 설정이 없으므로 쿡 결과의 섹션 수와 드로우를 본다(7절).</p>
+
+<p><b>이렇게 하면 깨진다.</b> 5.8 에서도 "본이 256을 넘으면 드로우가 두 배" 라고 가정하고 본을 억지로 줄이면, CPU 비용만 줄고 기대한 드로우 감소는 없다. 반대로 5.8 이전 빌드에서 본 300개 캐릭터를 제한 없이 늘리면 청크와 드로우가 함께 늘 수 있다.</p>
+
+<h2>5. 시뮬레이션 — 네 숫자가 각각 어디에 쓰이나</h2>
+
+<p>왼쪽 실루엣은 정점을 점으로 줄여 그린 개념도다. 위에서 아래로 지나가는 띠가 <b>스키닝이 정점을 훑는 구간</b>이고, 띠 안의 점에는 Influence 수만큼 가중 변환 표시가 붙는다. 오른쪽 막대는 슬라이더 값으로 계산한 <b>개념 모델</b>이다.</p>
+
+<div class="panel">
+  <div class="ctl">
+    <button type="button" id="bonePlay" aria-pressed="true">일시정지</button>
+    <button type="button" id="boneReset">리셋</button>
+    <button type="button" id="boneRule58" aria-pressed="true">5.8 규칙</button>
+    <button type="button" id="boneRuleOld" aria-pressed="false">5.8 이전 규칙</button>
+  </div>
+  <div class="sl">
+    <label for="boneTotal">totalBones</label>
+    <input type="range" id="boneTotal" min="30" max="400" step="1" value="180">
+    <output id="boneTotalOut">180</output>
+  </div>
+  <div class="sl">
+    <label for="boneVerts">vertexCount</label>
+    <input type="range" id="boneVerts" min="2000" max="40000" step="1000" value="20000">
+    <output id="boneVertsOut">20,000</output>
+  </div>
+  <div class="sl">
+    <label for="boneInf">influences</label>
+    <input type="range" id="boneInf" min="1" max="8" step="1" value="4">
+    <output id="boneInfOut">4</output>
+  </div>
+  <div class="sl">
+    <label for="boneChars">characterCount</label>
+    <input type="range" id="boneChars" min="1" max="100" step="1" value="50">
+    <output id="boneCharsOut">50</output>
+  </div>
+  <div class="sl" id="boneLimitWrap">
+    <label for="boneLimit">sectionLimit</label>
+    <input type="range" id="boneLimit" min="75" max="256" step="1" value="256">
+    <output id="boneLimitOut">256</output>
+  </div>
+  <p class="hint">개념 모델 — 실측 아님. 인덱스 폭과 청크 수는 섹션 하나를 가정한 값이다. 본 선분은 최대 60개만 그리고, 넘으면 선분 하나가 여러 본을 대표한다. 청크 색 띠는 청크 수를 보여 주기 위한 개념 배치이고, 실제 청크 경계는 본 인덱스 순서를 따른다. 드로우 막대의 세로선은 5.8 규칙의 드로우 수다.</p>
+  <div class="stage" data-sim><canvas id="boneCv" aria-label="왼쪽에 정점을 점으로 그린 캐릭터 실루엣이 있고, 스키닝 띠가 위에서 아래로 훑는다. 오른쪽에는 인덱스 바이트, GPU 가중 변환, CPU 포즈 평가 본, 드로우 수 막대가 있다. 5.8 이전 규칙에서 본 수가 섹션 제한을 넘으면 실루엣이 청크 색으로 갈라지고 드로우 막대가 늘어난다."></canvas></div>
+  <div class="readout" id="boneReadout"></div>
+  <p class="verdict" id="boneVerdict"></p>
+</div>
+
+<p class="try"><b>해 볼 것.</b> ① <b>5.8 이전 규칙</b>을 누르고 <code>totalBones</code> 260, <code>sectionLimit</code> 256, <code>characterCount</code> 100 으로 두라. 실루엣이 두 색으로 갈라지고 드로우가 100 &rarr; 200 으로 뛴다. ② <b>5.8 규칙</b>으로 되돌리면 같은 260본에서도 청크 1, 드로우 100 이다. ③ <code>influences</code> 를 4 &rarr; 2 로 내리면 GPU 변환 막대가 절반이 된다. ④ <code>characterCount</code> 를 50 &harr; 100 으로 오가면 GPU·CPU·드로우가 함께 두 배씩 변한다. ⑤ <code>totalBones</code> 를 255 &harr; 256 으로 오가면 인덱스가 8비트에서 16비트로 바뀌고 인덱스 바이트가 두 배가 된다.</p>
+
+<h2>6. 줄이는 법</h2>
+
+<p><b>언제 쓰나.</b> GPU 스키닝이 병목이면 정점당 Influence 를, CPU 포즈 평가가 병목이면 LOD 별 Required Bones 를 줄인다. 둘 다 본 수 자체를 줄이는 작업과 함께 간다.</p>
+
+<p><b>어떻게 하나.</b> LOD 마다 <b>LOD Info &rarr; Bones to Remove &rarr; Regenerate LOD</b> 로 먼 LOD 의 평가 본을 줄인다. 얼굴·손가락·장식·트위스트 본이 후보이고, 정점당 Influence 는 변형 품질을 보며 내린다. 쓰지 않는 리깅 컨트롤 본은 애초에 내보내지 않는다.</p>
+
+<div class="tablewrap">
+<table class="wide">
+<thead><tr><th>수단</th><th>줄어드는 것</th><th>이렇게 하면 깨진다</th></tr></thead>
+<tbody>
+<tr><td>LOD Info &rarr; Bones to Remove &rarr; Regenerate LOD</td><td>먼 LOD 의 Required Bones, CPU 포즈 평가·블렌드</td><td>그 본에 붙은 소켓·물리 바디·IK 대상·부착물이 있으면 제거 후 깨진다. 제거 전에 확인한다</td></tr>
+<tr><td>정점당 Influence 줄이기</td><td>GPU 스키닝 연산, 인덱스 바이트</td><td>변형 품질이 떨어진다. 팔꿈치·어깨·얼굴처럼 여러 본이 겹치는 곳을 확인한다</td></tr>
+<tr><td>쓰지 않는 리깅 컨트롤 본 내보내지 않기</td><td>Total Bones, 본 행렬 업로드</td><td>나중에 다시 리깅할 때 원본이 필요하다. 익스포트 설정을 기록해 둔다</td></tr>
+<tr><td><code>r.GPUSkin.Limit2BoneInfluences</code> / <code>DefaultBoneInfluenceLimit</code></td><td>GPU 스킨 셰이더 명령 수(기본 4 &rarr; 2)</td><td>에셋은 그대로라서 전체에 걸면 변형이 거칠어진다. 적용 전후를 비교한다</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>이렇게 하면 깨진다.</b> 본을 줄였는데 화면이 안 바뀐다고 느끼면, 그 본이 Required Bones 에 없거나 이미 Influence 가 낮은 경우다. LOD 별 Required Bones 와 정점 버퍼의 Influence 를 먼저 확인해야 한다.</p>
+
+<h2>7. 확인하는 법</h2>
+
+<p><b>언제 확인하나.</b> 쿡한 빌드에서 본 수를 줄이기 전후, 그리고 캐릭터 수를 늘리는 장면에서다. 에디터 뷰포트만 보면 실제 LOD·쿡 데이터와 다를 수 있다.</p>
+
+<div class="tablewrap">
+<table class="wide">
+<thead><tr><th>무엇</th><th>어떻게</th><th>보이는 것</th></tr></thead>
+<tbody>
+<tr><td>쿡 결과</td><td>쿡된 메시의 LOD 렌더 데이터를 연다</td><td>섹션 수, Required Bones, 정점당 Influence</td></tr>
+<tr><td>엔진 API</td><td><code>FSkeletalMeshLODRenderData::DoesVertexBufferUse16BitBoneIndex()</code> · <code>RequiredBones</code> · <code>RenderSections</code> · <code>GetVertexBufferMaxBoneInfluences()</code></td><td>인덱스 폭, 필요 본 목록, 렌더 섹션, 최대 Influence</td></tr>
+<tr><td>장면 비교</td><td>캐릭터 1/50/100명을 같은 카메라·LOD 로 놓는다</td><td>CPU·GPU 시간과 드로우 수</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>어떻게 읽나.</b> 드로우가 캐릭터 수 × 머티리얼 섹션 수보다 크면 5.8 이전 규칙의 청크 분할을 의심한다. GPU 시간이 정점 수에 비례해 늘면 Influence 와 정점을, CPU 시간이 캐릭터 수에 비례해 늘면 Required Bones 를 먼저 본다.</p>
+
+<p><b>이렇게 하면 깨진다.</b> 에디터 뷰포트에서는 보이는 LOD 가 대상 기기와 다를 수 있다. 같은 LOD 가 걸린 상태에서 비교한다. 반대로 쿡 결과의 섹션 수만 보고 실제 드로우 수를 확인하지 않으면 배칭·패스 구성을 놓친다.</p>
+
+<h2>8. 공식 문서</h2>
+
+<ul>
+<li><a href="https://dev.epicgames.com/documentation/en-us/unreal-engine/skeletal-mesh-lods-in-unreal-engine">Skeletal Mesh LODs in Unreal Engine</a> &mdash; LOD Info, Bones to Remove, Regenerate LOD 의 흐름</li>
+<li><a href="https://dev.epicgames.com/documentation/en-us/unreal-engine/animation-optimization-in-unreal-engine">Animation Optimization in Unreal Engine</a> &mdash; 본·Influence·LOD 를 줄이는 전체 맥락</li>
+</ul>
+
+</article>
+
+<footer class="site-foot">
+<p>본 수는 전체·본 맵·LOD 필요 본·Influence 로 나뉘고, 5.8 은 본 수로 섹션을 쪼개지 않는다. GPU 스키닝 비용은 정점 × Influence 로 본다.</p>
+</footer>
+
+</div>
+
+<script>
+/* 스켈레탈 본 수 시뮬레이션 — 개념 모델. 실측 아님. */
+function initBoneCost(){
+  if (!window.Viz) return;
+  var cv = document.getElementById('boneCv');
+  var play = document.getElementById('bonePlay');
+  var reset = document.getElementById('boneReset');
+  var rule58Btn = document.getElementById('boneRule58');
+  var ruleOldBtn = document.getElementById('boneRuleOld');
+  var elBones = document.getElementById('boneTotal');
+  var elVerts = document.getElementById('boneVerts');
+  var elInf = document.getElementById('boneInf');
+  var elChars = document.getElementById('boneChars');
+  var elLimit = document.getElementById('boneLimit');
+  var oBones = document.getElementById('boneTotalOut');
+  var oVerts = document.getElementById('boneVertsOut');
+  var oInf = document.getElementById('boneInfOut');
+  var oChars = document.getElementById('boneCharsOut');
+  var oLimit = document.getElementById('boneLimitOut');
+  var limitWrap = document.getElementById('boneLimitWrap');
+  var readout = document.getElementById('boneReadout');
+  var verdictEl = document.getElementById('boneVerdict');
+  if (!cv || !play || !reset || !rule58Btn || !ruleOldBtn) return;
+  if (!elBones || !elVerts || !elInf || !elChars || !elLimit) return;
+  if (!readout || !verdictEl) return;
+
+  var state = { bones: 180, verts: 20000, inf: 4, chars: 50, limit: 256, rule58: true };
+
+  var IDX_MAX = 40000 * 8 * 2;          // 정점 40,000 × Influence 8 × 16비트
+  var GPU_MAX = 40000 * 8 * 100;        // 정점 40,000 × Influence 8 × 100명
+  var CPU_MAX = 400 * 100;              // 전체 본 400 × 100명
+  var DRAW_MAX = 100 * Math.ceil(400 / 75);  // 100명 × 최대 청크 6
+
+  function fmt(n){
+    var s = String(Math.round(n));
+    var out = '';
+    while (s.length > 3){
+      out = ',' + s.slice(-3) + out;
+      s = s.slice(0, -3);
+    }
+    return s + out;
+  }
+
+  /* 점(정점 표본)과 본 선분을 한 번만 만든다. */
+  var dots = [];
+  var boneSegs = [];
+  (function build(){
+    var seed = 20261211;
+    function rnd(){
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    }
+    function dot(x, y){ dots.push({ x: x, y: y }); }
+    function seg(x0, y0, x1, y1){ boneSegs.push({ x0: x0, y0: y0, x1: x1, y1: y1 }); }
+    function segLine(x0, y0, x1, y1, n){
+      for (var i = 0; i < n; i++){
+        var a = i / n, b = (i + 1) / n;
+        seg(x0 + (x1 - x0) * a, y0 + (y1 - y0) * a,
+            x0 + (x1 - x0) * b, y0 + (y1 - y0) * b);
+      }
+    }
+    function limb(x0, y0, x1, y1, x2, y2, n, width){
+      for (var k = 0; k < n; k++){
+        var t = rnd();
+        var ax, ay, bx, by;
+        if (t < 0.5){ ax = x0; ay = y0; bx = x1; by = y1; t = t * 2; }
+        else { ax = x1; ay = y1; bx = x2; by = y2; t = (t - 0.5) * 2; }
+        dot(ax + (bx - ax) * t + (rnd() * 2 - 1) * width,
+            ay + (by - ay) * t + (rnd() * 2 - 1) * width);
+      }
+    }
+
+    var i, a, rr, y, half;
+    for (i = 0; i < 44; i++){
+      a = rnd() * Math.PI * 2;
+      rr = Math.sqrt(rnd()) * 0.072;
+      dot(0.5 + Math.cos(a) * rr, 0.115 + Math.sin(a) * rr * 1.08);
+    }
+    for (i = 0; i < 46; i++){
+      y = 0.20 + rnd() * 0.33;
+      half = 0.145 - (y - 0.20) * 0.11;
+      dot(0.5 + (rnd() * 2 - 1) * half, y);
+    }
+    limb(0.365, 0.225, 0.29, 0.39, 0.215, 0.555, 12, 0.012);
+    limb(0.635, 0.225, 0.71, 0.39, 0.785, 0.555, 12, 0.012);
+    for (var h = 0; h < 2; h++){
+      var hx = h ? 0.785 : 0.215, hy = 0.56;
+      for (i = 0; i < 6; i++){
+        a = rnd() * Math.PI * 2;
+        rr = Math.sqrt(rnd()) * 0.022;
+        dot(hx + Math.cos(a) * rr, hy + Math.sin(a) * rr);
+      }
+    }
+    limb(0.445, 0.53, 0.42, 0.73, 0.40, 0.93, 16, 0.016);
+    limb(0.555, 0.53, 0.58, 0.73, 0.60, 0.93, 16, 0.016);
+    for (var f = 0; f < 2; f++){
+      var fx = f ? 0.60 : 0.40;
+      for (i = 0; i < 5; i++){
+        dot(fx + (rnd() * 2 - 1) * 0.03, 0.945 + (rnd() * 2 - 1) * 0.012);
+      }
+    }
+
+    for (var s2 = dots.length - 1; s2 > 0; s2--){
+      var t2 = Math.floor(rnd() * (s2 + 1));
+      var tmp = dots[s2]; dots[s2] = dots[t2]; dots[t2] = tmp;
+    }
+
+    /* 본 60개 — 앞에서부터 그린다. 30~400 본을 이 60개로 대표한다. */
+    segLine(0.5, 0.20, 0.5, 0.53, 8);
+    seg(0.445, 0.53, 0.5, 0.53); seg(0.5, 0.53, 0.555, 0.53);
+    seg(0.445, 0.53, 0.42, 0.73); seg(0.42, 0.73, 0.40, 0.93);
+    seg(0.555, 0.53, 0.58, 0.73); seg(0.58, 0.73, 0.60, 0.93);
+    seg(0.40, 0.93, 0.37, 0.955); seg(0.40, 0.93, 0.43, 0.955);
+    seg(0.60, 0.93, 0.57, 0.955); seg(0.60, 0.93, 0.63, 0.955);
+    for (i = 0; i < 3; i++){
+      seg(0.37 + i * 0.015, 0.955, 0.365 + i * 0.015, 0.975);
+      seg(0.63 - i * 0.015, 0.955, 0.635 - i * 0.015, 0.975);
+    }
+    seg(0.5, 0.165, 0.5, 0.20);
+    segLine(0.5, 0.04, 0.5, 0.165, 3);
+    seg(0.365, 0.225, 0.5, 0.20); seg(0.5, 0.20, 0.635, 0.225);
+    seg(0.365, 0.225, 0.29, 0.39); seg(0.29, 0.39, 0.215, 0.555);
+    seg(0.635, 0.225, 0.71, 0.39); seg(0.71, 0.39, 0.785, 0.555);
+    for (i = 0; i < 5; i++){
+      seg(0.215, 0.555, 0.185 + i * 0.014, 0.60 + i * 0.008);
+      seg(0.785, 0.555, 0.815 - i * 0.014, 0.60 + i * 0.008);
+    }
+    for (i = 0; i < 4; i++){
+      seg(0.5, 0.245 + i * 0.05, 0.365 + i * 0.004, 0.255 + i * 0.05);
+      seg(0.5, 0.245 + i * 0.05, 0.635 - i * 0.004, 0.255 + i * 0.05);
+    }
+    seg(0.46, 0.115, 0.46, 0.15); seg(0.54, 0.115, 0.54, 0.15);
+    seg(0.44, 0.10, 0.42, 0.12); seg(0.56, 0.10, 0.58, 0.12);
+    seg(0.44, 0.24, 0.47, 0.31); seg(0.56, 0.24, 0.53, 0.31);
+    seg(0.215, 0.555, 0.24, 0.575); seg(0.785, 0.555, 0.76, 0.575);
+  })();
+
+  function model(){
+    var chunks = state.rule58 ? 1 : Math.max(1, Math.ceil(state.bones / state.limit));
+    var bits = state.bones < 256 ? 8 : 16;
+    var perChar = state.verts * state.inf;
+    return {
+      chunks: chunks,
+      bits: bits,
+      perChar: perChar,
+      idx: perChar * (bits === 8 ? 1 : 2),
+      gpu: perChar * state.chars,
+      cpu: state.bones * state.chars,
+      draws: state.chars * chunks
+    };
+  }
+
+  function draw(v){
+    var ctx = v.ctx, w = v.w, h = v.h, c = v.c;
+    if (!(w > 0) || !(h > 0)) return;
+    var m = model();
+
+    Viz.text(ctx, state.rule58 ? '5.8 규칙' : '5.8 이전 규칙', 12, 15,
+      state.rule58 ? c.accent : c.warn, 9.5, 'left');
+    Viz.text(ctx, '인덱스 ' + m.bits + '비트', w - 12, 15,
+      m.bits === 8 ? c.accent : c.text, 9.5, 'right');
+
+    var pad = 12;
+    var charRight = Math.min(w * 0.46, 300);
+    if (charRight < 118) charRight = Math.max(118, w * 0.44);
+    var charTop = 40;
+    var charBot = h - 48;
+    var charH = charBot - charTop;
+    var cx = (pad + charRight) / 2;
+    var scaleX = Math.min(charH * 0.42, (charRight - pad) * 0.92);
+
+    function X(nx){ return cx + (nx - 0.5) * scaleX; }
+    function Y(ny){ return charTop + ny * charH; }
+
+    var bandH = Math.max(14, charH * 0.055);
+    var phase = ((v.t * 0.30) % 1 + 1) % 1;
+    var bandY = charTop + phase * charH;
+    var bandHalf = bandH / 2;
+
+    ctx.globalAlpha = 0.10;
+    ctx.fillStyle = c.accent;
+    ctx.fillRect(pad - 2, bandY - bandHalf, charRight - pad + 4, bandH);
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = c.accent;
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.moveTo(pad - 2, bandY - bandHalf);
+    ctx.lineTo(charRight + 2, bandY - bandHalf);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(pad - 2, bandY + bandHalf);
+    ctx.lineTo(charRight + 2, bandY + bandHalf);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.globalAlpha = 0.5;
+    ctx.strokeStyle = c.line;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(pad, Y(0.96));
+    ctx.lineTo(charRight, Y(0.96));
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+
+    var drawn = Math.min(60, state.bones);
+    for (var bi = 0; bi < drawn; bi++){
+      var bs = boneSegs[bi];
+      var midY = Y((bs.y0 + bs.y1) / 2);
+      var hotBone = Math.abs(midY - bandY) <= bandHalf;
+      var bcol = c.line;
+      if (m.chunks > 1){
+        var by = (midY - charTop) / charH;
+        var bchunk = Math.min(m.chunks - 1, Math.floor(by * m.chunks));
+        bcol = bchunk % 2 === 0 ? c.accent : c.warn;
+      }
+      ctx.globalAlpha = hotBone ? 0.95 : 0.45;
+      ctx.strokeStyle = hotBone ? c.text : bcol;
+      ctx.lineWidth = hotBone ? 2 : 1;
+      ctx.beginPath();
+      ctx.moveTo(X(bs.x0), Y(bs.y0));
+      ctx.lineTo(X(bs.x1), Y(bs.y1));
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+
+    var dotN = 90 + Math.round(state.verts / 40000 * 90);
+    var shown = Math.min(dots.length, dotN);
+    for (var di = 0; di < shown; di++){
+      var d = dots[di];
+      var dx = X(d.x), dy = Y(d.y);
+      var dchunk = m.chunks > 1 ? Math.min(m.chunks - 1, Math.floor(d.y * m.chunks)) : 0;
+      var dcol = m.chunks > 1 ? (dchunk % 2 === 0 ? c.accent : c.warn) : c.dim;
+      var hot = Math.abs(dy - bandY) <= bandHalf;
+      ctx.globalAlpha = hot ? 0.95 : 0.5;
+      ctx.fillStyle = hot ? c.text : dcol;
+      ctx.beginPath();
+      ctx.arc(dx, dy, hot ? 2.3 : 1.45, 0, Math.PI * 2);
+      ctx.fill();
+      if (hot && di % 2 === 0){
+        ctx.globalAlpha = 0.8;
+        ctx.strokeStyle = c.accent;
+        ctx.lineWidth = 1;
+        for (var k2 = 0; k2 < state.inf; k2++){
+          var ang = k2 * Math.PI * 2 / state.inf + di * 0.31;
+          ctx.beginPath();
+          ctx.moveTo(dx + Math.cos(ang) * 3, dy + Math.sin(ang) * 3);
+          ctx.lineTo(dx + Math.cos(ang) * 7, dy + Math.sin(ang) * 7);
+          ctx.stroke();
+        }
+      }
+    }
+    ctx.globalAlpha = 1;
+
+    if (bandY > charTop + 22){
+      Viz.text(ctx, '스키닝 ' + Math.round(phase * 100) + '%',
+        charRight + 2, bandY - bandHalf - 6, c.accent, 8, 'right');
+    }
+
+    Viz.text(ctx, '정점 ' + fmt(state.verts), pad, 31, c.dim, 8.5, 'left');
+    Viz.text(ctx, shown + '점 표본', charRight, 31, c.dim, 8.5, 'right');
+    var leftLabel = '본 ' + state.bones + (m.chunks > 1 ? ' · 청크 ' + m.chunks : '');
+    Viz.text(ctx, leftLabel, pad, charBot + 13, m.chunks > 1 ? c.warn : c.dim, 8.5, 'left');
+    Viz.text(ctx, state.bones > 60 ? '60개로 묶음' : '모두 표시', charRight, charBot + 13, c.dim, 8.5, 'right');
+
+    var barX0 = charRight + 16;
+    var barX1 = w - 12;
+    var barTop = 36;
+    var rowH = (h - 64 - barTop) / 4;
+    var rows = [
+      { label: '인덱스 바이트', val: m.idx, max: IDX_MAX, color: c.accent,
+        sub: m.bits + '비트 × ' + fmt(m.perChar) },
+      { label: 'GPU 변환/프레임', val: m.gpu, max: GPU_MAX, color: c.accent,
+        sub: '정점 × Influence × ' + state.chars + '명' },
+      { label: 'CPU 평가 본/프레임', val: m.cpu, max: CPU_MAX, color: c.text,
+        sub: '전체 본 × ' + state.chars + '명' },
+      { label: '드로우', val: m.draws, max: DRAW_MAX,
+        color: m.chunks > 1 ? c.warn : c.accent,
+        sub: '청크 ' + m.chunks + ' × ' + state.chars + '명' }
+    ];
+
+    for (var ri = 0; ri < rows.length; ri++){
+      var row = rows[ri];
+      var ry = barTop + ri * rowH;
+      Viz.text(ctx, row.label, barX0, ry + 8, c.dim, 8.5, 'left');
+      Viz.text(ctx, fmt(row.val), barX1, ry + 8, row.color, 9, 'right');
+      var bw = barX1 - barX0;
+      Viz.roundRect(ctx, barX0, ry + 16, bw, 8, 4);
+      ctx.fillStyle = c.sf2;
+      ctx.fill();
+      var frac = Math.max(0, Math.min(1, row.val / row.max));
+      if (ri === 3){
+        var baseW = Math.max(0, Math.min(bw, bw * state.chars / DRAW_MAX));
+        var extraW = Math.max(0, Math.min(bw - baseW, bw * (row.val - state.chars) / DRAW_MAX));
+        if (baseW > 0.5){
+          Viz.roundRect(ctx, barX0, ry + 16, baseW, 8, 4);
+          ctx.globalAlpha = 0.6;
+          ctx.fillStyle = c.accent;
+          ctx.fill();
+          ctx.globalAlpha = 1;
+        }
+        if (extraW > 0.5){
+          Viz.roundRect(ctx, barX0 + baseW, ry + 16, extraW, 8, 4);
+          ctx.globalAlpha = 0.75;
+          ctx.fillStyle = c.warn;
+          ctx.fill();
+          ctx.globalAlpha = 1;
+        }
+      } else if (frac > 0.004){
+        Viz.roundRect(ctx, barX0, ry + 16, Math.max(3, bw * frac), 8, 4);
+        ctx.globalAlpha = 0.6;
+        ctx.fillStyle = row.color;
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+      if (ri === 3){
+        var baseX = barX0 + bw * Math.min(1, state.chars / DRAW_MAX);
+        ctx.strokeStyle = c.dim;
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(baseX, ry + 14);
+        ctx.lineTo(baseX, ry + 26);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      Viz.text(ctx, row.sub, barX0, ry + 34, c.dim, 7.5, 'left');
+    }
+
+    Viz.text(ctx, '1명분 ' + fmt(m.perChar), barX0, h - 34, c.dim, 7.5, 'left');
+    Viz.text(ctx, '× ' + state.chars + '명', barX1, h - 34, c.dim, 7.5, 'right');
+    Viz.text(ctx, '개념 모델 — 실측 아님', pad, h - 12, c.dim, 8, 'left');
+    Viz.text(ctx, '막대 = 항목별 최대 대비', w - 12, h - 12, c.dim, 8, 'right');
+  }
+
+  var v = Viz.view('boneCv', function(w){ return w < 520 ? 400 : 370; }, draw);
+  if (!v) return;
+
+  var reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  if (reduce) v.t = 1.2;   // 멈춘 채로 시작해도 띠가 몸통 위에 오도록
+  var loop = Viz.animate(v, function(){}, { paused: reduce });
+
+  function readInputs(){
+    state.bones = parseInt(elBones.value, 10);
+    state.verts = parseInt(elVerts.value, 10);
+    state.inf = parseInt(elInf.value, 10);
+    state.chars = parseInt(elChars.value, 10);
+    state.limit = parseInt(elLimit.value, 10);
+    oBones.textContent = String(state.bones);
+    oVerts.textContent = fmt(state.verts);
+    oInf.textContent = String(state.inf);
+    oChars.textContent = String(state.chars);
+    oLimit.textContent = String(state.limit);
+    elLimit.disabled = state.rule58;
+    if (limitWrap) limitWrap.className = state.rule58 ? 'sl off' : 'sl';
+  }
+
+  function syncRule(){
+    rule58Btn.setAttribute('aria-pressed', state.rule58 ? 'true' : 'false');
+    ruleOldBtn.setAttribute('aria-pressed', state.rule58 ? 'false' : 'true');
+  }
+
+  function syncPlay(){
+    var on = !!(loop && loop.playing());
+    play.textContent = on ? '일시정지' : '재생';
+    play.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+
+  function cell(k, val, tone, over){
+    return '<div class="cell' + (over ? ' over' : '') + '">' +
+      '<span class="k">' + k + '</span>' +
+      '<span class="v" style="color:var(--' + tone + ')">' + val + '</span></div>';
+  }
+
+  function verdict(m){
+    var s;
+    if (m.chunks > 1){
+      s = '본 ' + state.bones + ' > 제한 ' + state.limit + ' → 청크 ' + m.chunks +
+          ' → 드로우 ' + state.chars + ' → ' + m.draws +
+          '. 본 수 때문에 섹션이 갈라져 드로우가 늘었다. 5.8 규칙에서는 이 이유로 늘지 않는다.';
+      verdictEl.className = 'verdict bad';
+    } else if (!state.rule58){
+      s = '본 ' + state.bones + ' ≤ 제한 ' + state.limit + ' → 청크 1 → 드로우 ' + m.draws +
+          '. 제한 안이라 나뉘지 않는다.';
+      if (m.bits === 16) s += ' 본 256 이상이라 인덱스는 16비트다.';
+      verdictEl.className = 'verdict';
+    } else {
+      s = '본 ' + state.bones + (state.bones < 256 ? ' < 256 → 8비트 인덱스' : ' ≥ 256 → 16비트 인덱스') +
+          '. ' + state.chars + '명 × ' + fmt(state.verts) + '정점 × ' + state.inf +
+          ' Influence = ' + fmt(m.gpu) + ' 가중 변환/프레임. 5.8 규칙은 본 수로 섹션을 나누지 않아 드로우 ' +
+          m.draws + '.';
+      verdictEl.className = 'verdict';
+    }
+    verdictEl.textContent = s;
+  }
+
+  function refresh(){
+    readInputs();
+    syncRule();
+    var m = model();
+    readout.innerHTML =
+      cell('인덱스 폭', m.bits + '비트', m.bits === 8 ? 'accent' : 'text', false) +
+      cell('인덱스 바이트', fmt(m.idx) + ' B', 'text', false) +
+      cell('GPU 변환/프레임', fmt(m.gpu), 'text', false) +
+      cell('CPU 평가 본/프레임', fmt(m.cpu), 'text', false) +
+      cell('드로우', fmt(m.draws), m.chunks > 1 ? 'warn' : 'text', m.chunks > 1);
+    verdict(m);
+    syncPlay();
+    v.render();
+  }
+
+  play.addEventListener('click', function(){
+    if (!loop) return;
+    if (loop.playing()) loop.pause(); else loop.play();
+    syncPlay();
+  });
+  reset.addEventListener('click', function(){
+    state.rule58 = true;
+    state.bones = 180;
+    state.verts = 20000;
+    state.inf = 4;
+    state.chars = 50;
+    state.limit = 256;
+    elBones.value = '180';
+    elVerts.value = '20000';
+    elInf.value = '4';
+    elChars.value = '50';
+    elLimit.value = '256';
+    v.t = 0;
+    refresh();
+  });
+  rule58Btn.addEventListener('click', function(){ state.rule58 = true; refresh(); });
+  ruleOldBtn.addEventListener('click', function(){ state.rule58 = false; refresh(); });
+  elBones.addEventListener('input', refresh);
+  elVerts.addEventListener('input', refresh);
+  elInf.addEventListener('input', refresh);
+  elChars.addEventListener('input', refresh);
+  elLimit.addEventListener('input', refresh);
+
+  refresh();
+}
+
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initBoneCost);
+else initBoneCost();
+</script>
+
+</body>
+</html>

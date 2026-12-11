@@ -1,0 +1,511 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>안 쓰는 컴포넌트 — 빈 Niagara 컴포넌트는 무엇을 소모하나</title>
+<meta name="note-title" content="안 쓰는 컴포넌트 — 빈 Niagara 컴포넌트는 무엇을 소모하나">
+<meta name="note-summary" content="에셋 없는 Niagara 컴포넌트는 틱도 렌더 프록시도 없다. 그래도 애니메이션 도는 메시의 소켓에 붙어 있으면 매 프레임 트랜스폼·바운드를 갱신한다. 상태별로 무엇이 도는지와 치우는 법.">
+<meta name="note-tags" content="Niagara, Component, Tick, Attachment, Socket, Optimization">
+<meta name="note-order" content="6">
+<meta name="note-category" content="성능과 최적화">
+<link rel="stylesheet" href="../assets/style.css?v=440c6c87">
+<script src="../assets/viz.js?v=1f25acfe"></script>
+<style>
+.tablewrap{overflow-x:auto;margin:0 0 16px}
+.tablewrap table{margin:0}
+.tablewrap table.wide{min-width:680px}
+.tablewrap th{white-space:nowrap}
+.tablewrap td,.tablewrap th{overflow-wrap:normal}
+.tablewrap code{white-space:nowrap}
+pre code{font-size:.76rem}
+.stage canvas{touch-action:none}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<p><a class="back" href="../index.html">&larr; 목차</a></p>
+
+<header class="site-head">
+<h1>안 쓰는 컴포넌트 — 빈 Niagara 컴포넌트는 무엇을 소모하나</h1>
+<p>에셋 없는 Niagara 컴포넌트는 틱도 렌더 프록시도 없다. 그래도 애니메이션 도는 메시의 소켓에 붙어 있으면 매 프레임 트랜스폼·바운드를 갱신한다. 상태별로 무엇이 도는지와 치우는 법.</p>
+</header>
+
+<article>
+
+<h2>1. 질문</h2>
+
+<p>캐릭터에 Niagara 컴포넌트를 붙여 두고 에셋을 비워 두는 경우가 있다. 나중에 꽂을 자리로 남겨 두거나, 장비 슬롯마다 컴포넌트를 미리 만들어 두는 식이다. "아무것도 재생하지 않으니 공짜 아닌가?"라고 생각하기 쉽다.</p>
+
+<p>절반은 맞다. <b>틱도, 파티클 시뮬레이션도, 렌더 프록시도 없다.</b> 하지만 씬 컴포넌트는 여전히 등록되어 있고, 애니메이션 도는 메시의 소켓에 붙어 있으면 <b>애니메이션을 갱신할 때마다 트랜스폼과 바운드를 다시 계산한다.</b> 캐릭터 수 × 소켓에 붙은 컴포넌트 수만큼 쌓인다.</p>
+
+<p>이 페이지는 상태별로 무엇이 돌고 무엇이 안 도는지 소스로 나누고, 슬라이더로 그 양을 직접 세어 본다.</p>
+
+<h2>2. 상태별로 무엇이 도나</h2>
+
+<p>Niagara 컴포넌트의 생성자는 틱을 켤 수 있게 두지만(<code>bCanEverTick = true</code>), 시작할 때는 꺼 두고(<code>bStartWithTickEnabled = false</code>), 자동 활성은 켜 둔다(<code>bAutoActivate = true</code>). 콜리전은 끄고 오버랩도 받지 않는다(<code>NiagaraComponent.cpp:678, 681, 685, 689~690</code>). 실제 틱은 활성화가 끝날 때 정해진 값으로만 켜진다.</p>
+
+<p class="small">아래 표는 캐릭터(애니메이션 도는 스켈레탈 메시)에 컴포넌트를 붙여 둔 경우다.</p>
+
+<div class="tablewrap">
+<table class="wide">
+<thead><tr><th>상태</th><th>컴포넌트 틱</th><th>시스템 인스턴스</th><th>렌더 프록시</th><th>부모 이동 시<br>트랜스폼·바운드 갱신</th></tr></thead>
+<tbody>
+<tr><td>① 에셋 없음</td><td>없음</td><td>없음</td><td>없음</td><td>있음</td></tr>
+<tr><td>② 에셋 있음 · 비활성<br><span class="small"><code>bAutoActivate = false</code></span></td><td>없음</td><td>없음</td><td>없음</td><td>있음</td></tr>
+<tr><td>③ 에셋 있음 · 자동 활성</td><td>있음</td><td>있음</td><td>있음<br><span class="small">활성인 동안(스케일러빌리티 컬링으로 비활성되면 없음)</span></td><td>있음</td></tr>
+<tr><td>④ 에셋 있음 · 비활성<br><span class="small"><code>bAutoManageAttachment = true</code></span></td><td>없음</td><td>없음</td><td>없음</td><td>없음<br><span class="small">부모에서 떼어 둠</span></td></tr>
+</tbody>
+</table>
+</div>
+
+<p class="small">마지막 열은 액터 루트가 움직일 때의 갱신이다. 소켓에 붙은 컴포넌트는 애니메이션 갱신마다도 갱신된다(3절).</p>
+
+<p>①에서 틱이 켜지지 않는 이유는 <code>ActivateInternal</code> 에 있다. 함수 끝에서 상태에 맞는 값으로만 틱을 켜고, 에셋이 없으면 시스템 인스턴스를 없애고 경고를 남긴 뒤 바로 돌아간다(<code>NiagaraComponent.cpp:1279</code>, <code>:1311</code>). <code>CreateSceneProxy</code> 도 에셋·인스턴스·활성 상태 중 하나라도 없으면 <code>nullptr</code> 를 돌려준다(<code>:2520</code>).</p>
+
+<p>④는 <code>OnRegister</code> 가 처리한다. <code>bAutoManageAttachment</code> 가 켜져 있고 아직 비활성이면 부모에서 떼어 두었다가, 활성화할 때 다시 붙인다(<code>:2021</code>). 떼어져 있는 동안은 부모의 트랜스폼 갱신을 받지 않는다.</p>
+
+<p>③의 렌더 프록시는 활성인 동안 만든다. 화면에 보이는지는 조건이 아니다. Effect Type·스케일러빌리티 컬링에 걸려 비활성이 되면 프록시도 없다(<code>CreateSceneProxy</code>, <code>:2520</code>).</p>
+
+<h2>3. 왜 갱신이 남나 — 스켈레탈 메시의 소켓 자식</h2>
+
+<p>스켈레탈 메시는 애니메이션을 갱신한 뒤, 소켓에 붙은 자식 컴포넌트의 트랜스폼을 다시 계산한다. <code>USkeletalMeshComponent::FinalizeAnimationUpdate</code> 는 소켓 부착 자식이 있으면 <code>UpdateChildTransforms(OnlyUpdateIfUsingSocket)</code> 를 부른다(<code>PhysAnim.cpp:468</code> &rarr; <code>:483</code>). 이 구간의 스탯은 <code>STAT_FinalizeAnimationUpdate_UpdateChildTransforms</code> 다(<code>:464</code>).</p>
+
+<pre><code>애니메이션 갱신
+  └ FinalizeAnimationUpdate
+      └ UpdateChildTransforms(OnlyUpdateIfUsingSocket)
+          ├ 소켓에 붙은 자식 → 트랜스폼 → 바운드 → 통지
+          └ 소켓 없이 붙은 자식 → 건너뜀</code></pre>
+
+<p><code>SceneComponent.cpp:2909</code> 의 <code>UpdateChildTransforms</code> 가 자식을 훑고, <code>OnlyUpdateIfUsingSocket</code> 이면 소켓 없이 붙은 자식을 건너뛴다(<code>:2939</code>). 갱신된 자식은 <code>PropagateTransformUpdate</code>(<code>:968</code>)를 거쳐 <code>UpdateBounds</code>(<code>:994</code>)까지 간다. 등록된 컴포넌트면 트랜스폼 변경 통지도 나간다.</p>
+
+<p>에셋이 없어도 이 자식은 <b>등록된 씬 컴포넌트</b>다. 등록되어 있으면 트랜스폼 계층에 남고, 갱신 대상에서 빠지지 않는다. 에셋이 없으니 그릴 것은 없어도, 위치와 바운드를 다시 계산하고 통지하는 일은 그대로 한다.</p>
+
+<p>액터 루트가 움직일 때는 다르다. 이때는 소켓 여부와 상관없이 붙은 자식 전부에 트랜스폼이 전파된다. 이쪽은 일반 부착 규칙이고, 위의 소켓 갱신은 <b>애니메이션 갱신</b>에 따로 붙는 비용이다.</p>
+
+<p>그래서 비용은 <b>캐릭터 수 × 소켓에 붙은 컴포넌트 수</b>로 쌓인다. 코스튬·장비처럼 메시에 부품을 많이 붙이는 구성에서 특히 커진다. 컴포넌트를 갈아끼울 때는 등록·해제 비용과 메모리도 든다. 컴포넌트 8개를 붙인 캐릭터가 50명이면, 갱신 400회가 애니메이션 갱신마다 반복된다.</p>
+
+<p>이렇게 하면 커진다. 장비 슬롯을 미리 만들어 두고 일부만 쓰는 구성에서는, 쓰지 않는 슬롯까지 갱신 목록에 남는다. "자리 표시"로 붙여 둔 빈 컴포넌트가 대표적이다.</p>
+
+<p>겉으로 보이는 것은 없다. 파티클도 없고 프록시도 없으니 화면만 봐서는 알 수 없다. 그래서 "왜 애니메이션이 무거워졌지?"를 찾을 때 이 목록을 세어 봐야 한다.</p>
+
+<h2>4. 시뮬레이션 — 몇 명 × 몇 개가 쌓이나</h2>
+
+<p>캐릭터는 앞의 6명만 그린다. 나머지는 수에만 포함된다. 점 하나가 Niagara 컴포넌트 하나다. 상태 버튼으로 에셋·활성·부착 방식을 바꾸고, 슬라이더로 개수를 바꾼다.</p>
+
+<div class="panel" data-sim="idle-components">
+  <div class="ctl">
+    <button type="button" id="icPlay" aria-pressed="true">일시정지</button>
+    <button type="button" id="icReset">리셋</button>
+  </div>
+  <div class="ctl" role="group" aria-label="컴포넌트 상태">
+    <button type="button" id="icNoAsset" aria-pressed="true">에셋 없음</button>
+    <button type="button" id="icInactive" aria-pressed="false">에셋 있음·비활성</button>
+    <button type="button" id="icAuto" aria-pressed="false">자동 활성</button>
+    <button type="button" id="icManage" aria-pressed="false">AutoManageAttachment</button>
+  </div>
+  <div class="ctl">
+    <button type="button" id="icRoot" aria-pressed="false">소켓 대신 루트에 붙이기</button>
+    <button type="button" id="icMove" aria-pressed="true">캐릭터 이동</button>
+  </div>
+  <div class="sl">
+    <label for="icComps">componentCount</label>
+    <input type="range" id="icComps" min="0" max="20" step="1" value="8">
+    <output id="icCompsOut">8개</output>
+  </div>
+  <div class="sl">
+    <label for="icChars">characterCount</label>
+    <input type="range" id="icChars" min="1" max="100" step="1" value="50">
+    <output id="icCharsOut">50명</output>
+  </div>
+  <div class="stage"><canvas id="icCv" aria-label="달리는 캐릭터 여섯 명까지 그린다. 몸의 소켓 위치에 컴포넌트 수만큼 점이 붙어 있고, 갱신되는 프레임에 점이 깜빡인다. 상태 버튼과 슬라이더로 컴포넌트 틱·인스턴스·렌더 프록시·트랜스폼 갱신 횟수가 바뀐다."></canvas></div>
+  <p class="verdict" id="icOut"></p>
+  <p class="hint">개념 모델 — 실측 아님. 점의 깜빡임은 갱신 시점을 보이기 위한 표시이고, 렌더 프록시는 활성인 동안 센다.</p>
+</div>
+
+<p class="try"><b>해 볼 것.</b> 처음 상태는 <b>에셋 없음</b>이다. 점은 흐리지만 깜빡인다 &mdash; 틱도 프록시도 없는데 트랜스폼 갱신은 400회다. <b>AutoManageAttachment</b> 를 누르면 점이 몸에서 떨어져 보관함으로 가고 갱신이 0이 된다. <b>소켓 대신 루트에 붙이기</b>를 켜면 애니메이션을 따라 깜빡이던 점이 멈추고, <b>캐릭터 이동</b>이 켜져 있을 때만 깜빡인다. 이동을 끄면 0이 된다. 마지막으로 <b>자동 활성</b>을 누르면 틱·인스턴스·프록시가 한꺼번에 N으로 올라간다.</p>
+
+<h2>5. 치우는 법</h2>
+
+<p>원칙은 하나다. <b>쓰지 않는 컴포넌트는 붙여 두지 않는다.</b></p>
+
+<ul>
+<li>필요할 때 만든다. <code>UNiagaraFunctionLibrary::SpawnSystemAttached</code> 로 소켓에 붙여 스폰하고, 끝나면 자동 제거되게 한다.</li>
+<li>미리 붙여 둬야 하면 <code>bAutoManageAttachment</code> 를 켜고 <code>AutoAttachParent</code>·<code>AutoAttachSocketName</code> 을 지정한다. 비활성 동안 부모에서 떼어 두고, 활성화할 때 붙는다.</li>
+<li>에셋을 꽂아 둔 채 <code>bAutoActivate</code> 를 켜 두지 않는다. 필요할 때 <code>Activate</code> 한다.</li>
+<li>틱을 꺼도 소켓 자식이면 트랜스폼 갱신은 남는다. <code>SetComponentTickEnabled(false)</code> 는 이 비용을 없애지 않는다.</li>
+<li>이펙트 수는 Effect Type 의 스케일러빌리티·예산 컬링으로 관리한다.</li>
+</ul>
+
+<p>같은 원리는 Niagara 뿐 아니라 쓰지 않는 씬 컴포넌트 전반에 적용된다. 등록만 되어 있어도 부착·이동 경로에 남아 있으면 매 프레임 계산된다.</p>
+
+<h2>6. 확인하는 법</h2>
+
+<div class="tablewrap">
+<table>
+<thead><tr><th>도구</th><th>보이는 것</th></tr></thead>
+<tbody>
+<tr><td><code>obj list class=NiagaraComponent</code></td><td>월드의 Niagara 컴포넌트 목록과 수. 에셋 없는 것도 포함된다</td></tr>
+<tr><td>Unreal Insights</td><td><code>FinalizeAnimationUpdate</code> 와 그 아래 <code>UpdateChildTransforms</code> 구간의 시간</td></tr>
+<tr><td><code>stat Niagara</code></td><td>활성 시스템의 파티클·시뮬레이션 비용. 빈 컴포넌트는 여기에 안 잡힌다</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>개수부터 세라. 캐릭터 한 명에 빈 컴포넌트가 몇 개 붙어 있는지 세고, 캐릭터 수를 곱한다. 그 값이 Insights 의 <code>UpdateChildTransforms</code> 시간과 같이 움직이면 원인이 맞다.</p>
+
+<h2>7. 공식 문서</h2>
+
+<ul>
+<li><a href="https://dev.epicgames.com/documentation/en-us/unreal-engine/performance-budgeting-using-effect-types-in-niagara-for-unreal-engine">Performance Budgeting Using Effect Types in Niagara</a></li>
+<li><a href="https://dev.epicgames.com/documentation/unreal-engine/measuring-performance-in-niagara?lang=en-US">Measuring Performance in Niagara</a></li>
+</ul>
+
+</article>
+
+<footer class="site-foot">
+<p>빈 Niagara 컴포넌트도 소켓에 붙어 있으면 애니메이션 갱신마다 트랜스폼·바운드를 갱신한다. 쓰지 않으면 떼어 두거나 필요할 때 스폰한다.</p>
+</footer>
+
+</div>
+
+<script>
+/* 빈 Niagara 컴포넌트 — 상태별 프레임 비용 시뮬레이션 */
+function initIdleComponents(){
+  if (!window.Viz) return;
+
+  var cv = document.getElementById('icCv');
+  var play = document.getElementById('icPlay');
+  var reset = document.getElementById('icReset');
+  var stateBtns = {
+    noasset: document.getElementById('icNoAsset'),
+    inactive: document.getElementById('icInactive'),
+    auto: document.getElementById('icAuto'),
+    manage: document.getElementById('icManage')
+  };
+  var rootBtn = document.getElementById('icRoot');
+  var moveBtn = document.getElementById('icMove');
+  var compsEl = document.getElementById('icComps');
+  var charsEl = document.getElementById('icChars');
+  var compsOut = document.getElementById('icCompsOut');
+  var charsOut = document.getElementById('icCharsOut');
+  var out = document.getElementById('icOut');
+  if (!cv || !out) return;
+
+  var state = 'noasset';
+  var rootAttach = false;
+  var moveOn = true;
+  var comps = 8;
+  var chars = 50;
+
+  var groundOffset = 0;
+  var flash = 0;
+  var pulseAcc = 0;
+  var lastT = 0;
+
+  var STATE_NAME = {
+    noasset: '에셋 없음',
+    inactive: '에셋 있음 · 비활성',
+    auto: '에셋 있음 · 자동 활성',
+    manage: '비활성 · AutoManageAttachment'
+  };
+
+  function model(){
+    var n = comps * chars;
+    var active = state === 'auto';
+    var trans;
+    if (state === 'manage') trans = 0;
+    else if (rootAttach) trans = moveOn ? n : 0;
+    else trans = n;
+    return {
+      n: n,
+      tick: active ? n : 0,
+      inst: active ? n : 0,
+      proxy: active ? n : 0,
+      trans: trans
+    };
+  }
+
+  function pulseMode(){
+    if (state === 'manage') return 'none';
+    if (rootAttach) return moveOn ? 'move' : 'none';
+    return 'anim';
+  }
+
+  /* 소켓 위치 — phase 에 따라 손·발·무릎이 몸을 따라 움직인다 */
+  function socketAt(i, phase){
+    var t = phase * Math.PI * 2;
+    var hip = -48;
+    var swing = Math.sin(t) * 8;
+    var footLX = Math.sin(t) * 11;
+    var footLY = -Math.max(0, Math.cos(t)) * 16;
+    var t2 = t + Math.PI;
+    var footRX = Math.sin(t2) * 11;
+    var footRY = -Math.max(0, Math.cos(t2)) * 16;
+    switch (i % 20){
+      case 0: return [-6 - swing, hip - 12];
+      case 1: return [6 + swing, hip - 12];
+      case 2: return [-4, hip - 26];
+      case 3: return [0, hip - 42];
+      case 4: return [6, hip - 18];
+      case 5: return [-7, hip - 5];
+      case 6: return [footLX, footLY];
+      case 7: return [7, hip - 24];
+      case 8: return [-5, hip - 16];
+      case 9: return [footRX, footRY];
+      case 10: return [0, hip - 30];
+      case 11: return [-6, hip - 18];
+      case 12: return [5, hip - 4];
+      case 13: return [7, hip - 34];
+      case 14: return [footLX * 0.5, hip + (footLY - hip) * 0.5];
+      case 15: return [footRX * 0.5, hip + (footRY - hip) * 0.5];
+      case 16: return [-7, hip - 24];
+      case 17: return [-3, hip - 8];
+      case 18: return [-8 - swing * 0.4, hip - 18];
+      default: return [8 + swing * 0.4, hip - 18];
+    }
+  }
+
+  /* 루트에 붙인 컴포넌트는 소켓을 따라가지 않는다 — 몸통 근처 고정 */
+  function rootSocketAt(i){
+    var gx = i % 5;
+    var gy = Math.floor(i / 5) % 4;
+    return [-12 + gx * 6, -40 + gy * 8];
+  }
+
+  function charX(i, shown, w){
+    if (shown <= 1) return w / 2;
+    var margin = 26;
+    return margin + (w - margin * 2) * (i / (shown - 1));
+  }
+
+  var v = Viz.view('icCv', function(w){ return w < 520 ? 340 : 300; }, function(v){
+    var c = v.c, ctx = v.ctx, w = v.w, h = v.h;
+    var m = model();
+    var groundY = h - 120;
+    var shown = Math.min(chars, 6);
+    var runnerPhase = v.t * 1.5;
+
+    Viz.ground(ctx, 0, w, groundY, groundOffset, c);
+
+    Viz.text(ctx, 'N = ' + comps + '개 × ' + chars + '명 = ' + m.n, 12, 14, c.text, 9);
+    Viz.text(ctx, STATE_NAME[state], 12, 31, c.dim, 8.5);
+
+    var attachTxt;
+    if (state === 'manage') attachTxt = '부모에서 떼어 둠';
+    else attachTxt = (rootAttach ? '루트 부착' : '소켓 부착') + ' · ' + (moveOn ? '이동 중' : '제자리');
+    Viz.text(ctx, attachTxt, 12, 47, c.dim, 8.5);
+
+    if (chars > 6) Viz.text(ctx, '+' + (chars - 6) + '명은 안 그림', w - 12, 14, c.dim, 8, 'right');
+    if (comps > 0 && chars > 0) Viz.text(ctx, '점 하나 = 컴포넌트 하나', w - 12, 31, c.dim, 8, 'right');
+
+    var i, k, x, phase;
+    for (i = 0; i < shown; i++){
+      x = charX(i, shown, w);
+      phase = (runnerPhase + i * 0.13) % 1;
+      Viz.runner(ctx, x, groundY, phase, 22, c);
+    }
+
+    if (state === 'manage'){
+      if (comps > 0){
+        var bw = Math.min(190, w - 24);
+        var bx = 12, by = 60, bh = 20;
+        Viz.roundRect(ctx, bx, by, bw, bh, 6);
+        ctx.fillStyle = c.sf2; ctx.fill();
+        ctx.strokeStyle = c.line; ctx.lineWidth = 1; ctx.stroke();
+        Viz.text(ctx, '부모에서 떼어 둠', bx + 8, by + 10, c.dim, 8);
+        var startX = bx + 84;
+        for (k = 0; k < comps; k++){
+          var gx = startX + (k % 15) * 6;
+          var gy = by + 7 + Math.floor(k / 15) * 6;
+          ctx.beginPath(); ctx.arc(gx, gy, 1.6, 0, Math.PI * 2);
+          ctx.fillStyle = c.dim; ctx.fill();
+        }
+      }
+    } else {
+      var mode = pulseMode();
+      var fl = flash;
+      for (i = 0; i < shown; i++){
+        x = charX(i, shown, w);
+        phase = (runnerPhase + i * 0.13) % 1;
+        for (k = 0; k < comps; k++){
+          var p = rootAttach ? rootSocketAt(k) : socketAt(k, phase);
+          var dx = x + p[0];
+          var dy = groundY + p[1];
+          var color = state === 'auto' ? c.accent : c.text;
+          var alpha = state === 'auto' ? 0.85 : 0.32;
+          var r = state === 'auto' ? 2.2 : 1.7;
+          if (fl > 0 && mode !== 'none'){
+            color = mode === 'move' ? c.warn : c.accent;
+            alpha = Math.min(1, alpha + fl * 0.7);
+            r += fl * 1.1;
+            ctx.globalAlpha = fl * 0.18;
+            ctx.fillStyle = color;
+            ctx.beginPath(); ctx.arc(dx, dy, r + 2.5, 0, Math.PI * 2); ctx.fill();
+          }
+          ctx.globalAlpha = alpha;
+          ctx.fillStyle = color;
+          ctx.beginPath(); ctx.arc(dx, dy, r, 0, Math.PI * 2); ctx.fill();
+        }
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    var rows = [
+      { label: '컴포넌트 틱', value: m.tick, color: c.accent },
+      { label: '시스템 인스턴스', value: m.inst, color: c.accent },
+      { label: '트랜스폼·바운드', value: m.trans, color: c.warn },
+      { label: '렌더 프록시', value: m.proxy, color: c.accent }
+    ];
+    var maxV = Math.max(1, m.n);
+    var top = h - 88;
+    Viz.text(ctx, '프레임당 횟수 — 개념 모델(실측 아님)', 12, h - 102, c.dim, 8);
+    for (var r = 0; r < rows.length; r++){
+      var y = top + r * 18 + 9;
+      Viz.text(ctx, rows[r].label, 12, y, c.dim, 8);
+      var trackX = 104, trackW = Math.max(20, w - trackX - 52);
+      Viz.roundRect(ctx, trackX, y - 3, trackW, 6, 3);
+      ctx.fillStyle = c.sf2; ctx.fill();
+      var len = trackW * (rows[r].value / maxV);
+      if (len > 0.5){
+        Viz.roundRect(ctx, trackX, y - 3, len, 6, 3);
+        ctx.globalAlpha = 0.6;
+        ctx.fillStyle = rows[r].color; ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+      Viz.text(ctx, rows[r].value + '', w - 12, y, rows[r].value > 0 ? c.text : c.dim, 9, 'right');
+    }
+  });
+
+  if (!v) return;
+
+  var reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  var loop = Viz.animate(v, function(v, t){
+    var dt = t - lastT;
+    if (!(dt > 0) || dt > 0.25) dt = 1 / 60;
+    lastT = t;
+
+    if (moveOn) groundOffset += 64 * dt;
+
+    var mode = pulseMode();
+    if (mode !== 'none' && comps > 0){
+      pulseAcc += dt;
+      if (pulseAcc >= 0.3){
+        pulseAcc = 0;
+        flash = 1;
+      }
+    } else {
+      pulseAcc = 0;
+    }
+    flash = Math.max(0, flash - dt / 0.12);
+  }, { paused: reduce });
+
+  function verdict(){
+    var m = model();
+    var msg;
+    if (comps === 0){
+      msg = '컴포넌트가 0개 — 갱신도 0회다. 슬라이더를 올려 보라.';
+    } else if (state === 'manage'){
+      msg = 'AutoManageAttachment — 비활성 동안 부모에서 떼어 둔다. 틱 0, 인스턴스 0, 렌더 프록시 0, 트랜스폼·바운드 갱신 0회/프레임.';
+    } else if (state === 'auto'){
+      msg = '자동 활성 — 컴포넌트 틱 ' + m.tick + '회, 시스템 인스턴스 ' + m.inst + '회, 렌더 프록시 ' + m.proxy + '회/프레임(' + comps + '개 × ' + chars + '명). 트랜스폼·바운드 갱신도 ' + m.trans + '회.';
+      if (rootAttach && !moveOn) msg += ' 루트에 붙였고 제자리라 트랜스폼 갱신은 0회다.';
+    } else {
+      var head = state === 'noasset' ? '에셋 없음' : '에셋 있음·비활성';
+      msg = head + ' — 틱 0, 인스턴스 0, 프록시 0.';
+      if (rootAttach){
+        if (moveOn) msg += ' 루트에 붙어 있어 캐릭터가 이동할 때만 트랜스폼·바운드 갱신 ' + m.trans + '회/프레임.';
+        else msg += ' 루트에 붙어 있고 제자리라 트랜스폼·바운드 갱신 0회/프레임.';
+      } else {
+        msg += ' 그래도 소켓에 붙어 있어 애니메이션 갱신마다 트랜스폼·바운드 갱신 ' + m.trans + '회/프레임(' + comps + '개 × ' + chars + '명).';
+      }
+    }
+    out.textContent = msg;
+  }
+
+  function sync(){
+    var on = !!(loop && loop.playing());
+    play.textContent = on ? '일시정지' : '재생';
+    play.setAttribute('aria-pressed', on ? 'true' : 'false');
+    for (var key in stateBtns){
+      if (stateBtns[key]) stateBtns[key].setAttribute('aria-pressed', state === key ? 'true' : 'false');
+    }
+    rootBtn.setAttribute('aria-pressed', rootAttach ? 'true' : 'false');
+    moveBtn.setAttribute('aria-pressed', moveOn ? 'true' : 'false');
+    compsOut.textContent = comps + '개';
+    charsOut.textContent = chars + '명';
+  }
+
+  function refresh(){
+    flash = 0;
+    pulseAcc = 0;
+    verdict();
+    sync();
+    v.render();
+  }
+
+  play.addEventListener('click', function(){
+    if (!loop) return;
+    if (loop.playing()){
+      loop.pause();
+      flash = 0;
+    } else {
+      loop.play();
+    }
+    sync();
+    v.render();
+  });
+
+  reset.addEventListener('click', function(){
+    state = 'noasset';
+    rootAttach = false;
+    moveOn = true;
+    comps = 8;
+    chars = 50;
+    compsEl.value = '8';
+    charsEl.value = '50';
+    groundOffset = 0;
+    lastT = 0;
+    v.t = 0;
+    refresh();
+  });
+
+  function bindState(key, btn){
+    if (!btn) return;
+    btn.addEventListener('click', function(){
+      state = key;
+      refresh();
+    });
+  }
+  bindState('noasset', stateBtns.noasset);
+  bindState('inactive', stateBtns.inactive);
+  bindState('auto', stateBtns.auto);
+  bindState('manage', stateBtns.manage);
+
+  rootBtn.addEventListener('click', function(){
+    rootAttach = !rootAttach;
+    refresh();
+  });
+  moveBtn.addEventListener('click', function(){
+    moveOn = !moveOn;
+    refresh();
+  });
+  compsEl.addEventListener('input', function(){
+    comps = parseInt(compsEl.value, 10);
+    refresh();
+  });
+  charsEl.addEventListener('input', function(){
+    chars = parseInt(charsEl.value, 10);
+    refresh();
+  });
+
+  refresh();
+}
+
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initIdleComponents);
+else initIdleComponents();
+</script>
+
+</body>
+</html>

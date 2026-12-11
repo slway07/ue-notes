@@ -178,10 +178,10 @@
 <span class="s">레이어는 그래프 조각이 아니라 별도의 AnimInstance 객체다. 그 사실 하나가 비용과 스레드 규칙을 설명한다.</span>
 <span class="tags"><span class="tag">Animation</span><span class="tag">AnimBP</span><span class="tag">AnimInstance</span></span>
 </a></li>
-<li><a href="pages/animbp-layers-pitfalls.html?v=a79ade5d">
+<li><a href="pages/animbp-layers-pitfalls.html?v=be7e230b">
 <span class="t">AnimBP 레이어 ③ 흔한 실수와 런타임 교체</span>
-<span class="s">되돌리지 않는 경우, 인터페이스 없이 쓰는 경우, 조용히 느는 비용. 그리고 런타임 교체 함수.</span>
-<span class="tags"><span class="tag">Animation</span><span class="tag">AnimBP</span><span class="tag">Linked Anim Layer</span></span>
+<span class="s">되돌리지 않는 경우, 인터페이스 없이 쓰는 경우, 조용히 느는 비용과 그룹마다 인스턴스가 생기는 규칙. 그리고 런타임 교체 함수.</span>
+<span class="tags"><span class="tag">Animation</span><span class="tag">AnimBP</span><span class="tag">Linked Anim Layer</span><span class="tag">Layer Group</span></span>
 </a></li>
 </ul>
 </details>
@@ -276,7 +276,7 @@
 </ul>
 </details>
 <details class="cat" data-cat="성능과 최적화">
-<summary><span class="chev"></span>성능과 최적화<span class="n">3</span></summary>
+<summary><span class="chev"></span>성능과 최적화<span class="n">6</span></summary>
 <ul class="toc">
 <li><a href="pages/opt-lod.html?v=82986abc">
 <span class="t">최적화 ① LOD — 화면 크기로 단계를 고른다</span>
@@ -292,6 +292,21 @@
 <span class="t">최적화 ③ 품질 단계 — Scalability, Device Profile, ini 적용 순서</span>
 <span class="s">같은 값을 넣었는데 폰에서만 다르게 나오는 이유. Scalability 그룹이 CVar 로 바뀌는 길, ini 파일이 쌓이는 순서, Device Profile 상속, CVar 우선순위와 조용히 무시되는 설정.</span>
 <span class="tags"><span class="tag">Optimization</span><span class="tag">Scalability</span><span class="tag">DeviceProfile</span><span class="tag">Config</span><span class="tag">CVar</span></span>
+</a></li>
+<li><a href="pages/opt-moving-objects.html?v=4fd171f8">
+<span class="t">움직이는 물체 — Transform·WPO·VAT·Skeletal 고르기</span>
+<span class="s">움직인다고 바로 스켈레탈로 만들지 않는다. 네 가지 방식이 매 프레임 무엇을 하는지, 고르는 순서, 콜리전·그림자에서 깨지는 장면.</span>
+<span class="tags"><span class="tag">Optimization</span><span class="tag">Static Mesh</span><span class="tag">World Position Offset</span><span class="tag">VAT</span><span class="tag">Skeletal Mesh</span><span class="tag">Instancing</span></span>
+</a></li>
+<li><a href="pages/opt-skeletal-bones.html?v=7a0337a5">
+<span class="t">스켈레탈 메시 본 수 — 네 가지 숫자와 5.8 변화</span>
+<span class="s">본 수는 하나가 아니다. 전체 본·섹션 본 맵·LOD 필요 본·정점당 Influence 가 각각 다른 비용을 정한다. 8/16비트 인덱스와 5.8에서 바뀐 섹션 분할.</span>
+<span class="tags"><span class="tag">Skeletal Mesh</span><span class="tag">Bone</span><span class="tag">GPU Skinning</span><span class="tag">Bone Index</span><span class="tag">LOD</span><span class="tag">Optimization</span></span>
+</a></li>
+<li><a href="pages/opt-idle-components.html?v=ee5bfd23">
+<span class="t">안 쓰는 컴포넌트 — 빈 Niagara 컴포넌트는 무엇을 소모하나</span>
+<span class="s">에셋 없는 Niagara 컴포넌트는 틱도 렌더 프록시도 없다. 그래도 애니메이션 도는 메시의 소켓에 붙어 있으면 매 프레임 트랜스폼·바운드를 갱신한다. 상태별로 무엇이 도는지와 치우는 법.</span>
+<span class="tags"><span class="tag">Niagara</span><span class="tag">Component</span><span class="tag">Tick</span><span class="tag">Attachment</span><span class="tag">Socket</span><span class="tag">Optimization</span></span>
 </a></li>
 </ul>
 </details>
@@ -317,7 +332,7 @@
 </details>
 </main>
 <footer class="site-foot">
-<p>마지막 갱신 2026-12-04 &middot; 페이지 51개</p>
+<p>마지막 갱신 2026-12-11 &middot; 페이지 54개</p>
 </footer>
 </div>
 <script>

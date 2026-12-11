@@ -1,0 +1,475 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>움직이는 물체 — Transform·WPO·VAT·Skeletal 고르기</title>
+<meta name="note-title" content="움직이는 물체 — Transform·WPO·VAT·Skeletal 고르기">
+<meta name="note-summary" content="움직인다고 바로 스켈레탈로 만들지 않는다. 네 가지 방식이 매 프레임 무엇을 하는지, 고르는 순서, 콜리전·그림자에서 깨지는 장면.">
+<meta name="note-tags" content="Optimization, Static Mesh, World Position Offset, VAT, Skeletal Mesh, Instancing">
+<meta name="note-order" content="4">
+<meta name="note-category" content="성능과 최적화">
+<link rel="stylesheet" href="../assets/style.css?v=440c6c87">
+<script src="../assets/viz.js?v=1f25acfe"></script>
+<style>
+.tablewrap{overflow-x:auto;margin:0 0 16px}
+.tablewrap table{margin:0}
+.tablewrap table.wide{min-width:700px}
+.tablewrap th{white-space:nowrap}
+.tablewrap td,.tablewrap th{overflow-wrap:normal}
+.tablewrap code{white-space:nowrap}
+pre code{font-size:.76rem}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<p><a class="back" href="../index.html">&larr; 목차</a></p>
+
+<header class="site-head">
+<h1>움직이는 물체 — Transform·WPO·VAT·Skeletal 고르기</h1>
+<p>움직인다고 바로 스켈레탈로 만들지 않는다. 강체 Transform, 셰이더 WPO, 구운 VAT, 스켈레탈 — 네 방식이 매 프레임 무엇을 하는지 비교하고, 고르는 순서와 콜리전·그림자에서 깨지는 장면을 본다.</p>
+</header>
+
+<article>
+
+<h2>1. 왜 먼저 고르나</h2>
+
+<p>움직이는 물체를 만들 때 리깅부터 시작하면 손이 빠르다. 캐릭터에 쓰던 도구와 워크플로가 익숙하기 때문이다. 하지만 문이 열리고 닫히는 데 스켈레톤은 필요 없다.</p>
+
+<p>스켈레탈 메시는 매 프레임 본 포즈를 평가하고, 스킨 가중치로 정점을 변형한다. 키 애니메이션이나 셰이더로 충분했던 물체도 그 비용을 낸다. 리깅 전에 <b>스태틱 메시로 되는지</b> 먼저 본다.</p>
+
+<p class="small">WPO 는 World Position Offset, VAT 는 Vertex Animation Texture 의 약자다.</p>
+
+<p>네 방식은 만드는 손이 다르고, 매 프레임 쓰는 곳도 다르다. 아래 표로 무엇이 어디서 도는지부터 맞춘다.</p>
+
+<h2>2. 네 방식이 매 프레임 하는 일</h2>
+
+<div class="tablewrap">
+<table class="wide">
+<thead><tr><th></th><th>Transform 키</th><th>수식 WPO</th><th>VAT</th><th>Skeletal Mesh</th></tr></thead>
+<tbody>
+<tr><th>런타임 메시</th><td>Static</td><td>Static</td><td>Static</td><td>Skeletal</td></tr>
+<tr><th>움직이는 곳</th><td>액터·컴포넌트·인스턴스 Transform 을 CPU 에서 갱신</td><td>머티리얼 버텍스 셰이더에서 수식(Sin·Noise·Pivot Painter)으로 위치 변형</td><td>미리 구운 텍스처를 셰이더에서 읽어 복원</td><td>본 포즈 평가 후 스키닝</td></tr>
+<tr><th>만들 데이터</th><td>피벗·파츠·커브(타임라인·시퀀서)</td><td>머티리얼·마스크(Vertex Color)·피벗 데이터</td><td>애니메이션 텍스처·UV·머티리얼</td><td>스켈레톤·스킨 웨이트·애니메이션·필요하면 AnimBP</td></tr>
+<tr><th>콜리전이 따라오나</th><td>예(실제 Transform)</td><td>아니오(보이는 위치만 바뀜)</td><td>아니오</td><td>Physics Asset 으로 근사</td></tr>
+<tr><th>ISM/HISM 대량 배치</th><td>가능(인스턴스 Transform 갱신 비용 주의)</td><td>적합(공유 머티리얼 + 인스턴스별 위상)</td><td>적합(공유 텍스처 + 인스턴스별 재생 정보)</td><td>일반 ISM 으로는 불가</td></tr>
+<tr><th>주요 병목</th><td>움직이는 파츠 수·Tick</td><td>정점 수·셰이더 복잡도</td><td>텍스처 크기·대역폭·정점 수</td><td>평가 본 수·Influence·AnimGraph</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>Transform 키</h3>
+<p><b>언제.</b> 문·상자·승강기·회전 발판처럼 물체 전체나 소수의 강체 파츠를 옮기면 될 때다. <b>어떻게.</b> 파츠를 스태틱 메시로 두고 피벗을 잡은 뒤, 타임라인·시퀀서·코드로 액터나 인스턴스의 Transform 을 갱신한다. <b>이렇게 하면 깨진다.</b> 파츠를 컴포넌트로 잔뜩 쪼개면 컴포넌트 수와 드로우가 파츠 수만큼 는다.</p>
+
+<h3>수식 WPO</h3>
+<p><b>언제.</b> 풀·깃발·물결처럼 수식으로 표현되는 반복 변형이다. <b>어떻게.</b> 머티리얼의 World Position Offset 에 Sin·Noise 를 넣고, 파츠별 차이는 Vertex Color 마스크나 Pivot Painter 데이터로 준다. <b>이렇게 하면 깨진다.</b> 보이는 위치만 바뀌므로 콜리전·바운드·그림자가 안 따라온다. 크게 밀면 컬링과 그림자가 잘린다.</p>
+
+<h3>VAT</h3>
+<p><b>언제.</b> 복잡하지만 미리 정해진 반복 동작이다. <b>어떻게.</b> 프레임마다 정점 위치(소프트 바디), 파츠별 피벗·회전(리지드), 또는 본 변환을 텍스처에 굽고, 버텍스 셰이더가 시간으로 프레임을 골라 읽어 정점을 복원한다. 무엇을 굽느냐에 따라 텍스처 크기가 정점 수 또는 파츠·본 수에 비례한다. <b>이렇게 하면 깨진다.</b> 동작을 바꾸면 다시 구워야 하고, 프레임·정밀도·정점 수가 늘면 텍스처 메모리가 커진다.</p>
+
+<h3>Skeletal Mesh</h3>
+<p><b>언제.</b> 실시간 관절 제어·IK·블렌드·소켓 부착이 필요할 때다. <b>어떻게.</b> 스켈레톤과 스킨 웨이트로 메시를 만들고, AnimBP 나 코드가 본 포즈를 정한다. <b>이렇게 하면 깨진다.</b> 본 수와 Influence, AnimGraph 노드가 그대로 비용이 된다. 파츠 몇 개짜리 문에 쓰면 Transform 키로 충분했을 물체가 본 평가와 스키닝 비용을 매 프레임 낸다.</p>
+
+<h2>3. 고르는 순서</h2>
+
+<ol>
+<li><b>물체 전체나 소수의 강체 파츠를 이동·회전·스케일하면 되나?</b> 그렇다면 Transform 키.</li>
+<li><b>수식·Vertex Color·Pivot Painter 로 표현되는 반복 변형인가?</b> 그렇다면 WPO.</li>
+<li><b>복잡하지만 미리 정해진 움직임을 텍스처로 구울 수 있나?</b> 그렇다면 VAT.</li>
+<li><b>실시간 관절 제어·IK·블렌드·소켓이 필요한가?</b> 그렇다면 Skeletal Mesh.</li>
+</ol>
+
+<p class="small">이 순서는 성능 순위나 강제 규칙이 아니다. 콜리전·게임플레이 연동이 필요하면 그것부터 본다. 파츠가 아주 많으면 Skeletal 하나가 나을 수도 있다.</p>
+
+<h2>4. 시뮬레이션 — 네 방식의 매 프레임 비용</h2>
+
+<div class="panel">
+  <div class="ctl">
+    <button type="button" id="moPlay" aria-pressed="true">일시정지</button>
+    <button type="button" id="moReset">리셋</button>
+    <button type="button" id="moTf" aria-pressed="true">Transform 키</button>
+    <button type="button" id="moWpo" aria-pressed="false">WPO</button>
+    <button type="button" id="moVat" aria-pressed="false">VAT</button>
+    <button type="button" id="moSkel" aria-pressed="false">Skeletal</button>
+    <button type="button" id="moCol" aria-pressed="false">콜리전 상자 보기</button>
+  </div>
+  <div class="sl">
+    <label for="moObjects">objectCount</label>
+    <input type="range" id="moObjects" min="1" max="200" step="1" value="100">
+    <output id="moObjectsOut">100개</output>
+  </div>
+  <div class="sl">
+    <label for="moParts">partsPerObject</label>
+    <input type="range" id="moParts" min="1" max="12" step="1" value="6">
+    <output id="moPartsOut">6개</output>
+  </div>
+  <div class="sl">
+    <label for="moVerts">vertsPerObject</label>
+    <input type="range" id="moVerts" min="500" max="20000" step="500" value="4000">
+    <output id="moVertsOut">4,000개</output>
+  </div>
+  <p class="hint">가정 — 배칭 없음 · 단일 패스 · 파츠당 섹션 1개. Transform 은 파츠마다 컴포넌트로 센다. bonesPerObject = partsPerObject 로 본다(파츠 1개 = 본 1개).</p>
+  <div class="stage"><canvas id="moCv" aria-label="물체 수·파츠 수·정점 수와 방식을 바꾸면 매 프레임 작업 횟수와 콜리전 상자가 어떻게 달라지는지 보여 주는 시뮬레이션"></canvas></div>
+  <p class="hint">개념 모델 — 실측 아님. 실제 비용은 Insights·stat gpu 로 잰다.</p>
+  <p class="verdict" id="moOut"></p>
+</div>
+
+<p class="try"><b>해 볼 것.</b> 방식 버튼을 바꿔 막대를 비교해 보라. Transform 은 CPU·드로우가 파츠 수만큼 늘고, WPO·VAT 는 드로우 1 이지만 정점 수가 GPU 로 간다. <b>콜리전 상자 보기</b>를 켜면 WPO·VAT 에서 점선 상자가 제자리에 남는 것이 보인다. Skeletal 로 바꾸면 상자가 다시 따라온다.</p>
+
+<h2>5. 이렇게 하면 깨진다</h2>
+
+<ul>
+<li><b>WPO 로 바운드 밖까지 밀면 컬링·그림자가 잘린다.</b> 머티리얼의 Max World Position Offset Displacement 를 넣거나 프리미티브의 바운드를 키운다. 바운드가 실제 변형을 덮지 않으면 화면 가장자리에서 물체가 사라지고 그림자도 끊긴다.</li>
+<li><b>WPO·VAT·스켈레탈 애니메이션은 가상 섀도 맵(VSM) 캐시 페이지를 매 프레임 무효화한다.</b> 프리미티브의 Shadow Cache Invalidation Behavior(Rigid 등, 5.3 이상)나 World Position Offset Disable Distance 로 줄인다. 무효화되는 물체는 VSM 의 Cached Page 시각화와 r.Shadow.Virtual.Cache.DrawInvalidatingBounds 1 로 확인한다(무효화를 일으키는 바운드를 페이지 수 기준으로 색칠).</li>
+<li><b>보이는 것만 움직이는 WPO·VAT 에 판정을 기대하면 맞지 않는다.</b> 공격 판정·트리거·소켓 부착이 필요하면 Transform 이나 Skeletal 로 만든다.</li>
+<li><b>파츠를 컴포넌트로 잔뜩 쪼갠 Transform 방식은 컴포넌트 수와 드로우가 파츠 수만큼 는다.</b> 파츠가 많으면 ISM/HISM 으로 묶고 Transform 갱신을 인스턴스 단위로 한다.</li>
+<li><b>VAT 는 프레임·정밀도·정점 수에 따라 텍스처가 커지고, 동작을 바꾸면 다시 구워야 한다.</b> 반복 동작이 자주 바뀌는 물체에는 맞지 않는다.</li>
+</ul>
+
+<h2>6. 물체별 예</h2>
+
+<div class="tablewrap">
+<table class="wide">
+<thead><tr><th>대상</th><th>먼저 볼 방식</th><th>기준</th></tr></thead>
+<tbody>
+<tr><td>문·상자·승강기·회전 발판</td><td>Transform</td><td>위치와 콜리전이 같이 바뀌어야 함</td></tr>
+<tr><td>풍차·톱니바퀴</td><td>상호작용 있으면 Transform, 대량 장식이면 Pivot Painter WPO</td><td>판정·소켓이 필요한가, 수량이 많은가</td></tr>
+<tr><td>풀·나무·깃발</td><td>수식 WPO(복잡한 고정 천 동작은 VAT)</td><td>바람에 반응하는가, 동작이 고정인가</td></tr>
+<tr><td>떠 있는 장식</td><td>WPO, 판정이 있으면 Transform</td><td>게임플레이가 닿는가</td></tr>
+<tr><td>복잡한 반복 기계·촉수</td><td>VAT, 실시간 반응이 필요하면 Skeletal</td><td>동작이 정해져 있는가</td></tr>
+<tr><td>미리 연출된 붕괴</td><td>Rigid VAT, 상호작용이 중요하면 물리·Geometry Collection</td><td>파편과 상호작용하는가</td></tr>
+<tr><td>배경 군중</td><td>VAT, 상태 변화가 중요하면 Skeletal</td><td>개별 상태·본 배치가 필요한가</td></tr>
+<tr><td>전투 캐릭터·관절형 몬스터</td><td>Skeletal</td><td>실시간 관절 제어·IK·블렌드</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>7. 재는 법</h2>
+
+<p>같은 조건에서 방식만 바꿔 재야 비교가 된다. 대표 물체를 1개, 100개, 최대 예상 수량으로 놓고 각각 잰다. 에디터가 아니라 목표 모바일 기기의 쿡 빌드에서 잰다.</p>
+
+<div class="tablewrap">
+<table class="wide">
+<thead><tr><th>도구</th><th>보이는 것</th></tr></thead>
+<tbody>
+<tr><td>Unreal Insights</td><td>게임 스레드, 애니메이션 평가, 컴포넌트·인스턴스 갱신</td></tr>
+<tr><td><code>stat gpu</code></td><td>Base Pass·Shadow 의 GPU 시간</td></tr>
+<tr><td><code>stat rhi</code></td><td>드로우 콜·프리미티브 수</td></tr>
+<tr><td>CSV 프로파일러</td><td>위 항목의 프레임별 합과 최대값</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>수량을 바꿔 가며 어느 쪽이 먼저 무너지는지 본다. CPU 갱신이 먼저 차면 Transform 을 줄이고, GPU 가 먼저 차면 정점 수·셰이더·그림자 쪽을 본다.</p>
+
+<h2>8. 공식 문서</h2>
+
+<ul>
+<li><a href="https://dev.epicgames.com/documentation/en-us/unreal-engine/pivot-painter-tool-2.0-in-unreal-engine">Pivot Painter Tool 2.0</a></li>
+<li><a href="https://dev.epicgames.com/documentation/en-us/unreal-engine/virtual-shadow-maps-in-unreal-engine">Virtual Shadow Maps — WPO·스켈레탈의 캐시 무효화</a></li>
+<li><a href="https://dev.epicgames.com/documentation/en-us/unreal-engine/animation-optimization-in-unreal-engine">Animation Optimization</a></li>
+</ul>
+
+</article>
+
+<footer class="site-foot">
+<p>Transform·WPO·VAT·Skeletal 이 매 프레임 하는 일, 콜리전·VSM 캐시에서 깨지는 지점, 고르는 순서와 재는 법을 다뤘다.</p>
+</footer>
+
+</div>
+
+<script>
+/* 움직이는 물체 — 네 방식의 매 프레임 작업 횟수 */
+function initMoving(){
+  if (!window.Viz) return;
+  var cv = document.getElementById('moCv');
+  var out = document.getElementById('moOut');
+  var play = document.getElementById('moPlay');
+  var reset = document.getElementById('moReset');
+  var colBtn = document.getElementById('moCol');
+  var objectsEl = document.getElementById('moObjects');
+  var partsEl = document.getElementById('moParts');
+  var vertsEl = document.getElementById('moVerts');
+  var objectsOut = document.getElementById('moObjectsOut');
+  var partsOut = document.getElementById('moPartsOut');
+  var vertsOut = document.getElementById('moVertsOut');
+  var mBtns = {
+    transform: document.getElementById('moTf'),
+    wpo: document.getElementById('moWpo'),
+    vat: document.getElementById('moVat'),
+    skel: document.getElementById('moSkel')
+  };
+  if (!cv || !out) return;
+
+  var method = 'transform';
+  var objectCount = 100, partsPerObject = 6, vertsPerObject = 4000;
+  var showCollision = false;
+
+  var INFO = {
+    transform: { title: 'Transform 키', desc: '강체 파츠 — 본 평가 없음' },
+    wpo: { title: 'WPO', desc: '셰이더가 정점을 굽힘 — Transform 그대로' },
+    vat: { title: 'VAT', desc: '구운 텍스처 재생 — 본 평가 없음' },
+    skel: { title: 'Skeletal', desc: '본 평가 + 스키닝' }
+  };
+
+  function fmt(n){
+    return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  }
+
+  function model(){
+    var o = objectCount, p = partsPerObject, v = vertsPerObject;
+    var m = { cpu: 0, draw: 0, gpu: 0 };
+    if (method === 'transform'){ m.cpu = o * p; m.draw = o * p; m.gpu = 0; }
+    else if (method === 'wpo'){ m.cpu = 0; m.draw = 1; m.gpu = o * v; }
+    else if (method === 'vat'){ m.cpu = o; m.draw = 1; m.gpu = o * v; }
+    else { m.cpu = o * p; m.draw = o; m.gpu = o * v * 4; }
+    m.vsm = method === 'transform' ? '있음 · 움직이는 파츠만' : '있음 · 전부';
+    return m;
+  }
+
+  function fieldGeom(w){
+    var fx = 12, fy = 26, fw = w - 24, fh = 152;
+    var cols = Math.min(objectCount, Math.max(1, Math.ceil(Math.sqrt(objectCount * fw / fh))));
+    var rows = Math.max(1, Math.ceil(objectCount / cols));
+    var cell = Math.min(fw / cols, fh / rows, 72);
+    var gw = cols * cell, gh = rows * cell;
+    return { x: fx + (fw - gw) / 2, y: fy + (fh - gh) / 2, cell: cell, cols: cols, rows: rows };
+  }
+
+  function drawObjects(ctx, v, g){
+    var t = v.t, c = v.c;
+    var p = partsPerObject;
+    var cell = g.cell;
+    var barH = cell * 0.55;
+    var spread = cell * 0.56;
+    var step = p > 1 ? spread / (p - 1) : 0;
+    var bw = Math.max(1, Math.min(3, p > 1 ? step * 0.4 : 2));
+    var follow = method === 'transform' || method === 'skel';
+    var pad = 1.5 + bw / 2;
+
+    ctx.lineCap = 'round';
+
+    for (var idx = 0; idx < objectCount; idx++){
+      var col = idx % g.cols;
+      var row = Math.floor(idx / g.cols);
+      var cx = g.x + col * cell + cell / 2;
+      var baseY = g.y + row * cell + cell * 0.8;
+      var left = cx - spread / 2;
+      var minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9;
+
+      ctx.strokeStyle = c.accent;
+      ctx.lineWidth = bw;
+      ctx.beginPath();
+
+      for (var i = 0; i < p; i++){
+        var bx = p > 1 ? left + i * step : cx;
+        var ph = idx * 0.73 + i * 0.91;
+
+        if (method === 'wpo'){
+          var amp = barH * 0.45;
+          ctx.moveTo(bx, baseY);
+          for (var k = 1; k <= 4; k++){
+            var f = k / 4;
+            var dx = amp * Math.sin(t * 2.1 + ph + f * 2.2) * f * f;
+            ctx.lineTo(bx + dx, baseY - barH * f);
+          }
+        } else if (method === 'skel'){
+          var a1 = 0.22 * Math.sin(t * 1.5 + ph);
+          var a2 = 0.5 * Math.sin(t * 1.9 + ph + 0.7);
+          var jx = bx + Math.sin(a1) * barH * 0.5;
+          var jy = baseY - Math.cos(a1) * barH * 0.5;
+          var tx = jx + Math.sin(a1 + a2) * barH * 0.5;
+          var ty = jy - Math.cos(a1 + a2) * barH * 0.5;
+          ctx.moveTo(bx, baseY);
+          ctx.lineTo(jx, jy);
+          ctx.lineTo(tx, ty);
+          if (showCollision){
+            if (bx < minX) minX = bx;
+            if (bx > maxX) maxX = bx;
+            if (jx < minX) minX = jx;
+            if (jx > maxX) maxX = jx;
+            if (tx < minX) minX = tx;
+            if (tx > maxX) maxX = tx;
+            if (baseY < minY) minY = baseY;
+            if (baseY > maxY) maxY = baseY;
+            if (jy < minY) minY = jy;
+            if (jy > maxY) maxY = jy;
+            if (ty < minY) minY = ty;
+            if (ty > maxY) maxY = ty;
+          }
+        } else {
+          var ang = method === 'transform'
+            ? 0.42 * Math.sin(t * 1.7 + ph)
+            : 0.48 * Math.sin(t * 2.3 - i * 0.85 + idx * 0.18);
+          var ex = bx + Math.sin(ang) * barH;
+          var ey = baseY - Math.cos(ang) * barH;
+          ctx.moveTo(bx, baseY);
+          ctx.lineTo(ex, ey);
+          if (showCollision){
+            if (bx < minX) minX = bx;
+            if (bx > maxX) maxX = bx;
+            if (ex < minX) minX = ex;
+            if (ex > maxX) maxX = ex;
+            if (baseY < minY) minY = baseY;
+            if (baseY > maxY) maxY = baseY;
+            if (ey < minY) minY = ey;
+            if (ey > maxY) maxY = ey;
+          }
+        }
+      }
+      ctx.stroke();
+
+      if (showCollision){
+        ctx.save();
+        ctx.setLineDash([3, 2]);
+        ctx.strokeStyle = c.warn;
+        ctx.lineWidth = 1;
+        if (follow && minX <= maxX){
+          ctx.strokeRect(minX - pad, minY - pad, (maxX - minX) + pad * 2, (maxY - minY) + pad * 2);
+        } else {
+          var restL = (p > 1 ? left : cx) - pad;
+          var restR = (p > 1 ? left + spread : cx) + pad;
+          ctx.strokeRect(restL, baseY - barH - pad, restR - restL, barH + pad * 2);
+        }
+        ctx.restore();
+      }
+    }
+  }
+
+  function drawBars(ctx, v, m){
+    var c = v.c, w = v.w;
+    Viz.text(ctx, '매 프레임 개념 모델 작업 횟수 — 막대는 √ 눈금', 12, 192, c.dim, 8.5);
+    var rows = [
+      { k: 'cpu', label: 'CPU 트랜스폼 갱신', unit: '회', warn: false },
+      { k: 'draw', label: '드로우 제출', unit: '회', warn: false },
+      { k: 'gpu', label: 'GPU 정점 변형', unit: '개', warn: true }
+    ];
+    var max = 1;
+    for (var i = 0; i < rows.length; i++) max = Math.max(max, m[rows[i].k]);
+    var bw = w - 24;
+    for (var r = 0; r < rows.length; r++){
+      var y = 204 + r * 28;
+      var val = m[rows[r].k];
+      Viz.text(ctx, rows[r].label, 12, y + 9, c.dim, 8.5);
+      Viz.text(ctx, fmt(val) + ' ' + rows[r].unit, w - 12, y + 9, val > 0 ? c.text : c.dim, 9, 'right');
+      Viz.roundRect(ctx, 12, y + 16, bw, 8, 4);
+      ctx.fillStyle = c.sf2;
+      ctx.fill();
+      var len = val > 0 ? Math.max(2, bw * Math.sqrt(val / max)) : 0;
+      if (len > 0){
+        Viz.roundRect(ctx, 12, y + 16, len, 8, 4);
+        ctx.globalAlpha = 0.5;
+        ctx.fillStyle = rows[r].warn ? c.warn : c.accent;
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+    }
+    Viz.text(ctx, 'VSM 캐시 무효화', 12, 296, c.dim, 8.5);
+    Viz.text(ctx, m.vsm, w - 12, 296, m.vsm === '있음 · 움직이는 파츠만' ? c.text : c.warn, 8.5, 'right');
+    Viz.text(ctx, 'bonesPerObject = partsPerObject = ' + partsPerObject, 12, 314, c.dim, 8);
+  }
+
+  var v = Viz.view('moCv', function(){ return 330; }, function(v){
+    var c = v.c, ctx = v.ctx, w = v.w;
+    var info = INFO[method];
+    Viz.text(ctx, info.title + ' — ' + info.desc, 12, 14, c.text, 9);
+    Viz.text(ctx, objectCount + ' × ' + partsPerObject, w - 12, 14, c.dim, 8.5, 'right');
+    drawObjects(ctx, v, fieldGeom(w));
+    drawBars(ctx, v, model());
+  });
+
+  if (!v) return;
+
+  function verdict(){
+    var m = model();
+    var s;
+    if (method === 'transform'){
+      s = 'Transform — CPU 갱신 ' + fmt(m.cpu) + '회, 드로우 ' + fmt(m.draw) + ', GPU 정점 변형 0. 콜리전·그림자가 실제 위치를 따라온다. 대신 파츠 수만큼 컴포넌트와 드로우가 는다.';
+    } else if (method === 'wpo'){
+      s = 'WPO — CPU 0, 드로우 1, 대신 정점 ' + fmt(m.gpu) + '개를 GPU 가 매 프레임 옮긴다. 콜리전은 안 따라온다.';
+    } else if (method === 'vat'){
+      s = 'VAT — CPU 재생 파라미터 ' + fmt(m.cpu) + '회, 드로우 1, 정점 ' + fmt(m.gpu) + '개를 텍스처에서 복원한다. 콜리전은 안 따라온다.';
+    } else {
+      s = 'Skeletal — 본 평가 ' + fmt(m.cpu) + '회, 드로우 ' + fmt(m.draw) + ', 정점 ' + fmt(m.gpu) + '개(Influence 4). 콜리전은 Physics Asset 근사다.';
+    }
+    if (showCollision){
+      s += (method === 'transform' || method === 'skel')
+        ? ' 점선 상자가 파츠를 따라오는지 보라.'
+        : ' 점선 상자는 제자리에 있다 — 보이는 위치와 어긋난다.';
+    }
+    out.textContent = s;
+  }
+
+  var reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  var loop = Viz.animate(v, null, { paused: reduce });
+
+  function sync(){
+    for (var key in mBtns){
+      if (mBtns[key]) mBtns[key].setAttribute('aria-pressed', key === method ? 'true' : 'false');
+    }
+    colBtn.setAttribute('aria-pressed', showCollision ? 'true' : 'false');
+    objectsOut.textContent = objectCount + '개';
+    partsOut.textContent = partsPerObject + '개';
+    vertsOut.textContent = fmt(vertsPerObject) + '개';
+    if (loop){
+      var on = loop.playing();
+      play.textContent = on ? '일시정지' : '재생';
+      play.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+  }
+
+  function refresh(){
+    verdict();
+    sync();
+    v.render();
+  }
+
+  function setMethod(m){
+    method = m;
+    refresh();
+  }
+
+  mBtns.transform.addEventListener('click', function(){ setMethod('transform'); });
+  mBtns.wpo.addEventListener('click', function(){ setMethod('wpo'); });
+  mBtns.vat.addEventListener('click', function(){ setMethod('vat'); });
+  mBtns.skel.addEventListener('click', function(){ setMethod('skel'); });
+
+  colBtn.addEventListener('click', function(){
+    showCollision = !showCollision;
+    refresh();
+  });
+
+  play.addEventListener('click', function(){
+    if (!loop) return;
+    if (loop.playing()) loop.pause(); else loop.play();
+    sync();
+  });
+
+  reset.addEventListener('click', function(){
+    v.t = 0;
+    refresh();
+  });
+
+  objectsEl.addEventListener('input', function(){
+    objectCount = parseInt(objectsEl.value, 10);
+    refresh();
+  });
+  partsEl.addEventListener('input', function(){
+    partsPerObject = parseInt(partsEl.value, 10);
+    refresh();
+  });
+  vertsEl.addEventListener('input', function(){
+    vertsPerObject = parseInt(vertsEl.value, 10);
+    refresh();
+  });
+
+  refresh();
+}
+
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initMoving);
+else initMoving();
+</script>
+
+</body>
+</html>
